@@ -74,6 +74,7 @@
 		installEvent: null,
 		sheet: null,
 		sparks: {},
+		sparkTs: {},
 		favById: {}
 	};
 
@@ -258,7 +259,8 @@
 		if (full) { return full; }
 		var w = n.split(/\s+/);
 		var k = w[w.length - 1].toLowerCase();
-		return MODE_LABELS[k] || w[w.length - 1];
+		/* Libellé inconnu : garder le nom complet plutôt que le dernier mot. */
+		return MODE_LABELS[k] || n;
 	}
 
 	/* Comparaison tolérante des libellés de mode (accents, casse, préfixes
@@ -267,9 +269,15 @@
 	function normTxt(s) {
 		return String(s === null || s === undefined ? '' : s)
 			.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-			.replace(/\b(mode|state|etat)\b/g, '')
 			.replace(/[^a-z0-9]+/g, ' ')
 			.trim();
+	}
+
+	/* Normalisation réservée à la comparaison des modes de thermostat : là
+	   seulement on retire « mode » / « état » du libellé. La recherche garde
+	   ces mots (une requête « Mode » ne doit pas devenir une chaîne vide). */
+	function normMode(s) {
+		return normTxt(s).replace(/\b(mode|state|etat)\b/g, '').replace(/\s+/g, ' ').trim();
 	}
 
 	function hhmm(ts) {
@@ -331,7 +339,7 @@
 	   murale, c'est la différence entre un tableau vivant et un écran noir. */
 	function keepAwake() {
 		if (!Number(PREFS.screen) || !('wakeLock' in navigator)) { return; }
-		if (wake.sentinel || document.hidden) { return; }
+		if (wake.sentinel || wall.lock || document.hidden) { return; }
 		navigator.wakeLock.request('screen').then(function (s) {
 			wake.sentinel = s;
 			s.addEventListener('release', function () { wake.sentinel = null; });
@@ -559,7 +567,7 @@
 	   (Wake Lock : HTTPS + geste utilisateur). Silencieux sinon. */
 	function wallLock() {
 		if (!S.home || !Number(S.home.wallMode)) { return; }
-		if (!('wakeLock' in navigator) || wall.lock) { return; }
+		if (!('wakeLock' in navigator) || wall.lock || wake.sentinel) { return; }
 		navigator.wakeLock.request('screen').then(function (l) {
 			wall.lock = l;
 			l.addEventListener('release', function () { wall.lock = null; });
@@ -582,10 +590,14 @@
 			}
 			/* Le voile vient d'être retiré : le clic de réveil ne doit pas
 			   atteindre la tuile située dessous. */
-			document.addEventListener('click', function (e) {
-				e.stopPropagation();
-				e.preventDefault();
-			}, { capture: true, once: true });
+			/* Le clic qui réveille ne doit pas atteindre la tuile dessous. Ce
+			   garde-fou expire au bout d'un instant : sans cela, un réveil venu
+			   d'un visibilitychange ou d'une touche avalait le clic suivant. */
+			var wakeGuard = function (e) { e.stopPropagation(); e.preventDefault(); };
+			document.addEventListener('click', wakeGuard, { capture: true });
+			setTimeout(function () {
+				document.removeEventListener('click', wakeGuard, { capture: true });
+			}, 700);
 		}
 		wallLock();
 		wallIdle();
@@ -775,10 +787,6 @@
 				'<div class="hb-tile__body"><div class="hb-tile__name">' + esc(t.label) + '</div>' +
 				'<div class="hb-tile__sub">' + esc(sub) + '</div></div>';
 
-			if (t.kind === 'light' && t.caps && t.caps.briSet && t.caps.bri) {
-				/* La luminosité se règle en appui long (feuille de détail), plus
-				   dans la tuile : sur mobile le curseur se touchait en scrollant. */
-			}
 		}
 		return html + '</div>';
 	}
@@ -786,11 +794,15 @@
 	function modeIsActive(t, m) {
 		var c = t.caps || {};
 		var st = c.state ? (val(c.state) || t.state) : t.state;
-		var b = normTxt(st && st.display);
+		var b = normMode(st && st.display);
 		if (!b) { return false; }
-		var a = normTxt(m.name);
+		var a = normMode(m.name);
 		if (!a) { return false; }
-		return a === b || a.indexOf(b) !== -1 || b.indexOf(a) !== -1;
+		if (a === b) { return true; }
+		/* Un préfixe seulement (« eco » vs « eco nuit ») : deux mots au moins,
+		   sinon on allumait plusieurs boutons à la fois. */
+		if (a.length >= 4 && b.length >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) { return true; }
+		return false;
 	}
 
 	function thermostatHtml(t, showRoom) {
@@ -798,9 +810,7 @@
 		var temp = val(c.temp);
 		var setp = val(c.setpoint);
 		var stateName = c.state ? (val(c.state) || t.state) : t.state;
-		var cur = num(setp ? setp.value : null);
 		var modes = c.modes || [];
-		var activeName = String((stateName && stateName.display) || '').toLowerCase();
 
 		var modesHtml = '';
 		if (modes.length) {
@@ -864,7 +874,8 @@
 	/* ------------------------------------------------------------------ */
 
 	function chartCardHtml(ch) {
-		var v = num(ch.value);
+		var live = val(ch.cmd_id);
+		var v = num(live ? live.value : ch.value);
 		return '<button class="hb-chartcard" data-chart="' + ch.cmd_id + '" data-tile="' + ch.tile_id + '">' +
 			'<div class="hb-chartcard__head">' +
 			'<span class="hb-chartcard__icon">' + svg(ch.icon || 'sensor') + '</span>' +
@@ -961,6 +972,21 @@
 		cards.forEach(function (c) { wrap.appendChild(c); });
 	}
 
+	/* Valeur affichée en tête de carte : relue dans S.values à chaque polling,
+	   sinon la vue Graphiques restait sur la valeur du chargement initial. */
+	function updateChartCards() {
+		S.charts.forEach(function (ch) {
+			var card = sectionsEl.querySelector('.hb-chartcard[data-chart="' + ch.cmd_id + '"]');
+			if (!card) { return; }
+			var el = card.querySelector('.hb-chartcard__value');
+			if (!el) { return; }
+			var live = val(ch.cmd_id);
+			var v = num(live ? live.value : ch.value);
+			el.innerHTML = (v === null ? '—' : esc(fmt(v, undefined))) +
+				(ch.unit ? ' <small>' + esc(ch.unit) + '</small>' : '');
+		});
+	}
+
 	function paintSpark(ch, h) {
 		var box = sectionsEl.querySelector('[data-spark="' + ch.cmd_id + '"]');
 		if (box) { box.innerHTML = sparkline(h.points); }
@@ -976,9 +1002,14 @@
 			/* Le cache survit à la reconstruction de la vue Graphiques : on
 			   redessine donc toujours depuis lui, au lieu de sortir dès qu'il
 			   existe (les mini-courbes disparaissaient à la 2e ouverture). */
-			if (S.sparks[ch.cmd_id]) { paintSpark(ch, S.sparks[ch.cmd_id]); return; }
+			/* Les mini-courbes sont rafraîchies au bout de dix minutes. */
+			if (S.sparks[ch.cmd_id] && (Date.now() - (S.sparkTs[ch.cmd_id] || 0)) < 600000) {
+				paintSpark(ch, S.sparks[ch.cmd_id]);
+				return;
+			}
 			api({ action: 'history', cmd_id: ch.cmd_id, period: 'day' }).then(function (h) {
 				S.sparks[ch.cmd_id] = h;
+				S.sparkTs[ch.cmd_id] = Date.now();
 				paintSpark(ch, h);
 				sortChartCards();
 			}).catch(function () {});
@@ -1114,7 +1145,14 @@
 
 		input.addEventListener('input', paint);
 		input.addEventListener('keydown', function (e) {
-			if (e.key === 'Enter') { e.preventDefault(); pick(0); }
+			if (e.key !== 'Enter') { return; }
+			e.preventDefault();
+			var q = normTxt(input.value);
+			if (!q || !searchState.length) { return; }
+			/* Entrée sur un premier résultat « scène » : uniquement si la
+			   recherche ne laisse qu'une seule possibilité. */
+			if (searchState[0].tile && searchState[0].tile.kind === 'scene' && searchState.length > 1) { return; }
+			pick(0);
 		});
 		results.addEventListener('click', function (e) {
 			var btn = e.target.closest ? e.target.closest('.hb-res') : null;
@@ -1122,7 +1160,7 @@
 			pick(Number(btn.getAttribute('data-i')));
 		});
 		el.addEventListener('click', function (e) {
-			if (e.target.getAttribute && e.target.getAttribute('data-close')) { closeSearch(); }
+			if (e.target.closest && e.target.closest('[data-close]')) { closeSearch(); }
 		});
 		paint();
 		setTimeout(function () { input.focus(); }, 30);
@@ -1165,10 +1203,11 @@
 	}
 
 	function prefToggleHtml(key, label, hint, on) {
-		return '<div class="hb-pref"><div class="hb-pref__t"><span>' + esc(label) + '</span>' +
+		var lid = 'hb-pref-l-' + key;
+		return '<div class="hb-pref"><div class="hb-pref__t"><span id="' + lid + '">' + esc(label) + '</span>' +
 			'<span class="hb-pref__h">' + esc(hint) + '</span></div>' +
-			'<button type="button" class="hb-switch" data-pref="' + key + '" role="switch" aria-checked="' +
-			(on ? 'true' : 'false') + '"><span></span></button></div>';
+			'<button type="button" class="hb-switch" data-pref="' + key + '" role="switch" aria-labelledby="' + lid +
+			'" aria-checked="' + (on ? 'true' : 'false') + '"><span></span></button></div>';
 	}
 
 	function openPrefs() {
@@ -1199,7 +1238,7 @@
 		var panel = document.getElementById('hb-prefs');
 		panel.addEventListener('click', function (e) {
 			var t = e.target;
-			if (t.getAttribute && t.getAttribute('data-close')) { closePrefs(); return; }
+			if (t.closest && t.closest('[data-close]')) { closePrefs(); return; }
 			var seg = t.closest ? t.closest('[data-density]') : null;
 			if (seg) {
 				PREFS.density = seg.getAttribute('data-density');
@@ -1345,14 +1384,18 @@
 				if (smax === null || smax <= smin) { smax = smin + 25; }
 				if (sstep === null || sstep <= 0) { sstep = 0.5; }
 				smax = alignedMax(smin, smax, sstep);
+				/* Consigne inconnue : le curseur se pose au minimum (position
+				   technique) mais l'affichage reste « — » — sinon on annonçait
+				   « 5 °C » comme une vraie consigne. */
 				var cur = (setp === null) ? smin : Math.min(smax, Math.max(smin, setp));
 				var spct = Math.round((cur - smin) / (smax - smin) * 100);
+				var sdec = (String(sstep).split('.')[1] || '').length;
 				html += '<div class="hb-setp">' +
-					'<div class="hb-setp__target" data-target>' + fmt(cur, 1) + '<small>°C</small></div>' +
+					'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, 1)) + '<small>°C</small></div>' +
 					'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
 					'" max="' + smax + '" step="' + sstep + '" value="' + cur + '" data-fill="' + spct +
 					'" aria-label="Consigne de température">' +
-					'<div class="hb-setp__ends"><span>' + fmt(smin, 0) + '°</span><span>' + fmt(smax, 0) + '°</span></div>' +
+					'<div class="hb-setp__ends"><span>' + fmt(smin, sdec) + '°</span><span>' + fmt(smax, sdec) + '°</span></div>' +
 					'</div>';
 			}
 			if (c.modes && c.modes.length) {
@@ -1416,7 +1459,7 @@
 			/* Un geste annulé (pointercancel) ne déclenche pas change : sans
 			   cette remise à zéro, S.dragging resterait vrai et la feuille
 			   comme les tuiles cesseraient de se rafraîchir. */
-			S.dragging = false;
+			setDragging(false);
 			if (S.sheet.retry) {
 				S.sheet.retry = false;
 				setTimeout(refreshDetail, 120);
@@ -1497,7 +1540,7 @@
 
 	function detailInput(e) {
 		if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
-		S.dragging = true;
+		setDragging(true);
 		e.target.style.setProperty('--hb-fill', fillPct(e.target) + '%');
 		if (e.target.getAttribute('data-range') === 'setpoint') {
 			var tgt = S.sheet.el.querySelector('[data-target]');
@@ -1522,7 +1565,7 @@
 
 	function detailChange(e) {
 		if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
-		S.dragging = false;
+		setDragging(false);
 		var t = S.sheet && S.sheet.tile;
 		if (!t || !t.caps) { return; }
 		if (e.target.getAttribute('data-range') === 'setpoint') {
@@ -1633,9 +1676,22 @@
 		scheduleNavFollow();
 	}
 
+	/* Pendant un glissement, les rendus sont différés puis rattrapés dès que le
+	   geste se termine : sinon une valeur reçue entre-temps restait affichée
+	   dans son ancien état jusqu'au prochain changement réel. */
+	function setDragging(v) {
+		S.dragging = !!v;
+		if (!S.dragging && S.renderDeferred) {
+			S.renderDeferred = false;
+			refreshTiles();
+		}
+	}
+
 	/* Rafraîchissement ciblé : ne remplace que les tuiles dont la valeur change */
 	function refreshTiles() {
-		if (S.active === 'charts' || S.dragging) { return; }
+		if (S.dead) { return; }
+		if (S.dragging) { S.renderDeferred = true; return; }
+		if (S.active === 'charts') { return; }
 		Object.keys(S.tiles).forEach(function (id) {
 			var t = S.tiles[id];
 			var sig = tileSig(t);
@@ -1883,7 +1939,10 @@
 		root.addEventListener('keydown', function (e) {
 			if (e.key !== 'Enter' && e.key !== ' ') { return; }
 			var el = e.target.closest ? e.target.closest('[data-tile]') : null;
-			if (!el || e.target.closest('.hb-bri')) { return; }
+			if (!el) { return; }
+			/* Un bouton ou curseur à l'intérieur de la tuile garde son propre
+			   comportement clavier. */
+			if (e.target !== el && e.target.closest('button, input, select, textarea, a')) { return; }
 			e.preventDefault();
 			var t = S.tiles[el.getAttribute('data-tile')];
 			if (!t) { return; }
@@ -1934,7 +1993,7 @@
 		root.addEventListener('input', function (e) {
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
-			S.dragging = true;
+			setDragging(true);
 			inp.style.setProperty('--hb-fill', fillPct(inp) + '%');
 			var card = inp.closest('[data-tile]');
 			var lab = card ? card.querySelector('[data-setpoint]') : null;
@@ -1944,7 +2003,7 @@
 		root.addEventListener('change', function (e) {
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
-			S.dragging = false;
+			setDragging(false);
 			var card = inp.closest('[data-tile]');
 			var t = card ? S.tiles[card.getAttribute('data-tile')] : null;
 			if (!t || !t.caps || !t.caps.setSetpoint || !canAct(t)) { return; }
@@ -1958,7 +2017,7 @@
 		   jusqu'au rechargement. */
 		root.addEventListener('pointercancel', function (e) {
 			if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
-			S.dragging = false;
+			setDragging(false);
 			refreshTiles();
 		});
 
@@ -2022,7 +2081,7 @@
 	}
 
 	function poll() {
-		if (document.hidden || S.polling) { return; }
+		if (S.dead || document.hidden || S.polling) { return; }
 		var ids = collectIds();
 		if (!ids.length) { return; }
 		S.polling = true;
@@ -2048,10 +2107,23 @@
 					changed = true;
 				}
 			});
+			/* Une commande demandée puis absente de la réponse (supprimée, droits
+			   retirés, tableau devenu inaccessible) ne doit pas garder son ancienne
+			   valeur : elle passe en indisponible. */
+			ids.forEach(function (raw) {
+				var id = String(raw);
+				if (vals[id]) { return; }
+				var a = S.values[id];
+				if (a && a.unavailable) { return; }
+				delete S.pending[id];
+				S.values[id] = { id: id, value: null, display: '—', unit: (a && a.unit) || '', ts: 0, on: null, unavailable: true };
+				changed = true;
+			});
 			status(true);
 			var sum = document.getElementById('hb-summary');
 			if (sum) { sum.textContent = summary(); }
 			if (changed) { refreshTiles(); }
+			if (S.active === 'charts') { updateChartCards(); }
 			if (S.sheet && S.sheet.kind === 'detail') { refreshDetail(); }
 			if (wall.asleep) { wallPaint(); }
 			refreshWidgets();
@@ -2165,7 +2237,7 @@
 			if (!document.hidden) { poll(); }
 		});
 
-		setInterval(function () {
+		S.clockTimer = setInterval(function () {
 			/* L'âge et l'état « périmé » dépendent du temps, pas seulement des
 			   valeurs : un redessin régulier les met à jour même sans nouvelle
 			   mesure (sonde muette). */
@@ -2185,6 +2257,38 @@
 			S.installEvent = e;
 			if (headEl) { paintHead(); }
 		});
+
+		/* Surveillance légère : si la vue est retirée du document par Jeedom,
+		   on libère tout (une seule fois). */
+		if (window.MutationObserver && document.body) {
+			var hbGuard = new MutationObserver(function () {
+				if (!document.getElementById('hb-root')) {
+					hbGuard.disconnect();
+					destroy();
+				}
+			});
+			hbGuard.observe(document.body, { childList: true, subtree: true });
+		}
+		window.addEventListener('pagehide', destroy);
+	}
+
+	/* Jeedom navigue de page en page sans recharger le document : quand
+	   #hb-root disparaît, intervalles, verrous et voile doivent être libérés
+	   (sinon un second polling tourne en parallèle des écouteurs de l'ancienne
+	   vue). */
+	function destroy() {
+		if (S.dead) { return; }
+		S.dead = true;
+		clearInterval(S.timer);
+		clearInterval(S.clockTimer);
+		clearInterval(wall.clockTimer);
+		clearInterval(wall.driftTimer);
+		if (wake.sentinel && wake.sentinel.release) { try { wake.sentinel.release(); } catch (e) {} }
+		wake.sentinel = null;
+		if (wall.lock && wall.lock.release) { try { wall.lock.release(); } catch (e) {} }
+		wall.lock = null;
+		document.body.classList.remove('hb-asleep', 'hb-noscroll');
+		if (S.sheet) { closeSheet(); }
 	}
 
 	/* Point d'observation pour le diagnostic, actif seulement avec #debug dans

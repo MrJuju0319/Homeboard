@@ -70,7 +70,9 @@ function hbScanDir($_dir, $_prefix = '')
 			foreach ($patterns as $label => $re) {
 				if (preg_match($re, $line)) {
 					$found++;
-					echo $rel . ':' . ($i + 1) . ' [' . $label . '] ' . trim($line) . "\n";
+					/* La ligne n'est pas affichée : le journal de CI ne doit pas
+					   recopier un secret éventuellement détecté. */
+					echo $rel . ':' . ($i + 1) . ' [' . $label . ']' . "\n";
 					break;
 				}
 			}

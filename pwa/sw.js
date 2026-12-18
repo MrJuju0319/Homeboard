@@ -3,7 +3,7 @@
    donnée d'équipement n'est mise en cache.
    CacheStorage étant partagé par toute l'origine, on ne touche qu'aux caches
    nommés « homeboard-* » : jamais ceux de Jeedom ni d'une autre application. */
-var CACHE = 'homeboard-shell-v5';
+var CACHE = 'homeboard-shell-v6';
 var PREFIX = 'homeboard-';
 
 /* Seules des ressources statiques sont précachées. Le shell PHP n'est jamais
@@ -18,19 +18,37 @@ var ASSETS = [
    d'un autre type que celui attendu ne doit JAMAIS entrer dans le cache.
    La promesse est retournée : l'appelant la passe à waitUntil(), sinon le
    service worker peut être arrêté avant que l'écriture soit terminée. */
-function putSafe(req, res, wantHtml) {
+function putSafe(req, res, wantType) {
 	if (!res || !res.ok || res.redirected || res.type === 'opaqueredirect') {
 		return Promise.resolve(false);
 	}
-	if (wantHtml) {
+	/* Contrôle MIME : une page de connexion ou une erreur servie en 200 ne doit
+	   pas entrer dans le cache sous l'URL d'un CSS, d'un JS ou du shell. */
+	if (wantType) {
 		var ct = (res.headers.get('content-type') || '').toLowerCase();
-		if (ct.indexOf('text/html') === -1) {
+		if (ct.indexOf(wantType) === -1) {
 			return Promise.resolve(false);
 		}
 	}
 	var copy = res.clone();
 	return caches.open(CACHE)
 		.then(function (c) { return c.put(req, copy); })
+		.then(function () {
+			/* Ressources versionnées (?v=filemtime) : une seule version par
+			   fichier est conservée, les anciennes sont retirées. */
+			if (wantType && wantType !== 'text/html') {
+				return c.keys().then(function (keys) {
+					return Promise.all(keys.map(function (k) {
+						var ku = new URL(k.url);
+						if (ku.pathname === new URL(req.url).pathname && k.url !== req.url) {
+							return c.delete(k);
+						}
+						return null;
+					}));
+				});
+			}
+			return null;
+		})
 		.then(function () { return true; })
 		.catch(function () { return false; });
 }
@@ -71,8 +89,11 @@ self.addEventListener('fetch', function (e) {
 	if (url.pathname.indexOf('/core/ajax/') !== -1) { return; }
 
 	var inPlugin = url.pathname.indexOf('/plugins/homeboard/') === 0;
+	/* Seuls les deux fichiers de l'application sont mis en cache par cette
+	   voie : un paramètre forgé ne peut pas y faire entrer autre chose. */
+	var hbFile = url.searchParams.get('file') || '';
 	var isPluginAsset = url.pathname.indexOf('/core/php/getResource.php') === 0 &&
-		url.search.indexOf('file=plugins/homeboard/') !== -1;
+		/^plugins\/homeboard\/desktop\/(css\/homeboard\.css|js\/homeboard\.js)$/.test(hbFile);
 
 	/* Hors périmètre du plugin : on laisse passer sans intercepter. */
 	if (!inPlugin && !isPluginAsset) { return; }
@@ -83,7 +104,8 @@ self.addEventListener('fetch', function (e) {
 			matchOwn(e.request).then(function (m) {
 				if (m) { return m; }
 				return fetch(e.request).then(function (r) {
-					e.waitUntil(putSafe(e.request, r));
+					var want = /\.css$/.test(hbFile) ? 'text/css' : 'javascript';
+					e.waitUntil(putSafe(e.request, r, want));
 					return r;
 				});
 			})
@@ -91,12 +113,14 @@ self.addEventListener('fetch', function (e) {
 		return;
 	}
 
-	/* Shell PHP du plugin : réseau d'abord, cache en secours. On ne garde que
-	   la page réellement demandée et seulement si c'est du HTML non redirigé. */
+	/* Seule l'entrée de l'application (pwa/index.php) est conservée comme
+	   secours hors ligne : les autres pages PHP du plugin ne sont pas mises
+	   en cache. */
 	if (/\.php$/.test(url.pathname)) {
+		var shell = url.pathname === '/plugins/homeboard/pwa/index.php';
 		e.respondWith(
 			fetch(e.request).then(function (r) {
-				e.waitUntil(putSafe(e.request, r, true));
+				if (shell) { e.waitUntil(putSafe(e.request, r, 'text/html')); }
 				return r;
 			}).catch(function () {
 				return matchOwn(e.request).then(function (m) {
@@ -107,12 +131,13 @@ self.addEventListener('fetch', function (e) {
 		return;
 	}
 
-	/* Statique du plugin : cache d'abord */
+	/* Statique du plugin (icônes) : cache d'abord. */
 	e.respondWith(
 		matchOwn(e.request).then(function (m) {
 			if (m) { return m; }
 			return fetch(e.request).then(function (r) {
-				e.waitUntil(putSafe(e.request, r));
+				var ct = (r.headers.get('content-type') || '').toLowerCase();
+				if (ct.indexOf('image/') === 0) { e.waitUntil(putSafe(e.request, r, 'image/')); }
 				return r;
 			});
 		})

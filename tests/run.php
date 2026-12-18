@@ -84,7 +84,14 @@ function allLayoutTiles($_layout) {
 }
 
 echo "Homeboard — tests\n";
-require_once dirname(__FILE__) . '/../core/class/homeboard.pure.php';
+/** Dossier du plugin testé. Par défaut le dépôt ; HB_PLUGIN_DIR permet de
+ *  lancer la suite d'instance depuis une copie (les tests ne sont plus livrés
+ *  avec le plugin). */
+$hbPluginDir = getenv('HB_PLUGIN_DIR');
+if ($hbPluginDir === false || $hbPluginDir === '') {
+	$hbPluginDir = dirname(__DIR__);
+}
+require_once $hbPluginDir . '/core/class/homeboard.pure.php';
 
 echo "\n[1] Typage des tuiles\n";
 check('type inconnu ramené à auto', homeboardPure::validKind('light; alert(1)') === 'auto');
@@ -159,8 +166,8 @@ if ($pure) {
 /* Niveau Jeedom                                                       */
 /* ------------------------------------------------------------------ */
 
-require_once dirname(__FILE__) . '/../../../core/php/core.inc.php';
-require_once dirname(__FILE__) . '/../core/class/homeboard.class.php';
+require_once $hbPluginDir . '/../../core/php/core.inc.php';
+require_once $hbPluginDir . '/core/class/homeboard.class.php';
 
 /* Les contrôles de droits passent par la session Jeedom : sans session, tout
    est refusé et les tests ne diraient rien. On ouvre donc celle d'un
@@ -206,6 +213,10 @@ register_shutdown_function(function () {
 		echo "  ...  nettoyage partiel : " . $e->getMessage() . "\n";
 	}
 });
+
+/* Effectif initial des tableaux : mesuré, pas supposé — l'installation peut
+   en avoir plusieurs. Les contrôles finaux comparent à cette référence. */
+$hbInitBoards = count(homeboard::boards());
 
 echo "\n[6] Cohérence classe / logique pure\n";
 check('liste des types identique', homeboard::KINDS === homeboardPure::KINDS);
@@ -265,10 +276,22 @@ if (!is_array($cmdRow)) {
 	check('pièce visible : tuile de retour dans les favoris', isset(idSet($layout['favorites'])[$tileId]));
 
 	echo "\n[9] Tuile sans pièce\n";
-	$orphanId = track('tile', homeboard::saveTile(array(
-		'id' => 0, 'room_id' => 0, 'cmd_id' => (int) $cmdRow['cmd_id'], 'kind' => 'switch',
-		'label' => 'ZZ tuile orpheline', 'icon' => 'power', 'size' => 'normal', 'isFavorite' => 1, 'pos' => 999,
-	)));
+	/* Un nouvel ajout sans pièce est refusé ; une ligne orpheline héritée (pièce
+	   supprimée à l'ancienne) reste tolérée en base et doit rester invisible. */
+	$refused = false;
+	try {
+		homeboard::saveTile(array(
+			'id' => 0, 'room_id' => 0, 'cmd_id' => (int) $cmdRow['cmd_id'], 'kind' => 'switch',
+			'label' => 'ZZ tuile orpheline', 'icon' => 'power', 'size' => 'normal', 'isFavorite' => 1, 'pos' => 999,
+		));
+	} catch (Exception $e) {
+		$refused = true;
+	}
+	check('nouvelle tuile sans pièce refusée', $refused);
+	DB::Prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos)
+		VALUES (?, 0, ?, 0, ?, ?, ?, ?, 1, 999)',
+		array(homeboard::boardId(), (int) $cmdRow['cmd_id'], 'ZZ tuile orpheline', 'switch', 'power', 'normal'));
+	$orphanId = track('tile', (int) DB::getLastInsertId());
 	homeboard::accessibleTiles(true);
 	$layout = homeboard::getLayout();
 	check('tuile sans pièce : absente du tableau de bord', !isset(idSet(allLayoutTiles($layout))[$orphanId]));
@@ -326,11 +349,14 @@ if (!is_array($cmdRow)) {
 
 	echo "\n[11] Enregistrement en masse\n";
 	$res = homeboard::saveTilesBulk(json_encode(array(
-		array('id' => $tileId, 'kind' => 'button'),
-		array('id' => $tileId, 'label' => 'ZZ tuile masquée'),
+		array('id' => $tileId, 'pos' => 2),
+		array('id' => $tileId, 'label' => 'ZZ doublon'),
 	)));
-	check('ligne incohérente refusée, ligne valide acceptée',
-		(int) $res['rejected'] === 1 && (int) $res['updated'] === 1, json_encode($res));
+	check('identifiant envoyé deux fois refusé', (int) $res['rejected'] === 1 && (int) $res['updated'] === 1, json_encode($res));
+	$res2 = homeboard::saveTilesBulk(json_encode(array(
+		array('id' => $tileId, 'kind' => 'button'),
+	)));
+	check('ligne incohérente refusée', (int) $res2['rejected'] === 1 && (int) $res2['updated'] === 0, json_encode($res2));
 	$row = DB::Prepare('SELECT kind, cmd_id FROM homeboard_tile WHERE id = ?', array($tileId), DB::FETCH_TYPE_ROW);
 	check('la tuile refusée garde type et commande', $row['kind'] === 'switch' && (int) $row['cmd_id'] === (int) $cmdRow['cmd_id'], json_encode($row));
 
@@ -375,11 +401,24 @@ if (is_array($cmdRow)) {
 	/* Depuis le tableau de test, une tuile du tableau par défaut ne doit être
 	   ni modifiable ni supprimable : sinon un identifiant suffirait à sortir de
 	   son périmètre. */
-	$foreign = DB::Prepare('SELECT id FROM homeboard_tile WHERE eq_id = ? LIMIT 1', array($defId), DB::FETCH_TYPE_ROW);
-	check('modification croisée refusée', throwsSomething(function () use ($foreign, $b2) {
+	/* Ligne entièrement valide (mêmes champs que l'original, seul le tableau
+	   courant diffère) : l'échec doit venir de l'appartenance, pas d'une
+	   validation de commande manquante. */
+	$foreign = DB::Prepare('SELECT * FROM homeboard_tile WHERE eq_id = ? AND kind <> \'scene\' LIMIT 1', array($defId), DB::FETCH_TYPE_ROW);
+	$crossMsg = '';
+	try {
 		homeboard::useBoard($b2);
-		homeboard::saveTile(array('id' => (int) $foreign['id'], 'label' => 'détournement'));
-	}));
+		$crossRow = array('id' => (int) $foreign['id'], 'label' => 'détournement');
+		foreach (array('room_id', 'cmd_id', 'scenario_id', 'kind', 'icon', 'size', 'isFavorite', 'pos') as $k) {
+			$crossRow[$k] = $foreign[$k];
+		}
+		homeboard::saveTile($crossRow);
+	} catch (Exception $e) {
+		$crossMsg = $e->getMessage();
+	}
+	check('modification croisée refusée par l appartenance', strpos($crossMsg, 'ne la contient pas') !== false, $crossMsg);
+	$after = DB::Prepare('SELECT label FROM homeboard_tile WHERE id = ?', array((int) $foreign['id']), DB::FETCH_TYPE_ROW);
+	check('la tuile visée n a pas été modifiée', $after['label'] !== 'détournement');
 	check('suppression croisée refusée', throwsSomething(function () use ($foreign) {
 		homeboard::deleteTile((int) $foreign['id']);
 	}));
@@ -394,7 +433,7 @@ check('suppression d un tableau inexistant refusée', throwsSomething(function (
 }));
 /* Le garde-fou du dernier tableau ne se teste qu'en l'absence d'autres
    tableaux réels : les tests ne suppriment jamais un tableau existant. */
-if (count(homeboard::boards()) === 1) {
+if ($hbInitBoards === 1 && count(homeboard::boards()) === 1) {
 	check('dernier tableau protégé', throwsSomething(function () use ($defId) {
 		homeboard::deleteBoard($defId);
 	}));
@@ -475,7 +514,7 @@ $_SESSION['user'] = $savedUser;
 homeboard::useBoard($b3);
 homeboard::deleteBoard($b3);
 homeboard::useBoard($defId);
-check('tableau de test retiré', count(homeboard::boards()) === 1, (string) count(homeboard::boards()));
+check('tableau de test retiré', count(homeboard::boards()) === $hbInitBoards, (string) count(homeboard::boards()));
 
 $eqLast = eqLogic::byId($defId);
 $others = 0;
@@ -595,7 +634,7 @@ if (!$destructive) {
 	}
 }
 if ($destructive) { check('table de test supprimée', homeboard::legacyTableExists() === false); }
-check('installation revenue à l état normal', count(homeboard::boards()) === 1, (string) count(homeboard::boards()));
+check('installation revenue à l état normal', count(homeboard::boards()) === $hbInitBoards, (string) count(homeboard::boards()));
 
 echo "\n$passed test(s) passé(s), $failed échec(s)\n";
 exit($failed === 0 ? 0 : 1);

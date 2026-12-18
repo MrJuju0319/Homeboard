@@ -210,5 +210,13 @@ try {
 			throw new Exception('Méthode inconnue : ' . $action);
 	}
 } catch (Throwable $e) {
-	ajax::error(displayException($e), $e->getCode());
+	/* Erreur métier (Exception sans SQL) : message lisible tel quel. Erreur
+	   technique : journalisée, message neutre au client. */
+	$msg = (string) $e->getMessage();
+	$business = ($e instanceof Exception) && !($e instanceof PDOException);
+	if (!$business) {
+		log::add('homeboard', 'error', 'AJAX ' . $action . ' : ' . get_class($e) . ' — ' . $msg);
+		$msg = 'Erreur technique, voir le journal Homeboard';
+	}
+	ajax::error(htmlspecialchars($msg, ENT_QUOTES, 'UTF-8'), $e->getCode());
 }

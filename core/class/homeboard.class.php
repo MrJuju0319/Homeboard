@@ -62,7 +62,8 @@ class homeboard extends eqLogic {
 				PRIMARY KEY (`id`),
 				KEY `eq_id` (`eq_id`),
 				KEY `room_id` (`room_id`),
-				KEY `cmd_id` (`cmd_id`)
+				KEY `cmd_id` (`cmd_id`),
+				KEY `scenario_id` (`scenario_id`)
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 		);
 		foreach ($sql as $query) {
@@ -405,17 +406,18 @@ class homeboard extends eqLogic {
 	public static function board($_ref = null) {
 		$ref = ($_ref === null || $_ref === '') ? self::currentBoardRef() : $_ref;
 		if ($ref !== null && $ref !== '') {
-			if (is_numeric($ref)) {
+			/* Entier positif : identifiant d'équipement. Le slug est essayé
+			   ensuite : un ancien slug numérique reste ainsi résolvable. */
+			if (preg_match('/^[0-9]+$/', (string) $ref) && (int) $ref > 0) {
 				foreach (self::boards() as $b) {
 					if ($b['id'] === (int) $ref) {
 						return $b;
 					}
 				}
-			} else {
-				foreach (self::boards() as $b) {
-					if ($b['slug'] === (string) $ref) {
-						return $b;
-					}
+			}
+			foreach (self::boards() as $b) {
+				if ($b['slug'] === (string) $ref) {
+					return $b;
 				}
 			}
 		}
@@ -466,7 +468,12 @@ class homeboard extends eqLogic {
 		$s = preg_replace('/[^a-z0-9]+/', '-', $s);
 		$s = trim((string) $s, '-');
 		$s = mb_substr($s, 0, 40);
-		return $s === '' ? 'tableau' : $s;
+		if ($s === '') {
+			return 'tableau';
+		}
+		/* Un slug exclusivement numérique serait pris pour un identifiant
+		   d'équipement à la lecture : on le préfixe à la création. */
+		return ctype_digit($s) ? 'tableau-' . $s : $s;
 	}
 
 	private static function uniqueSlug($_base, $_exceptId = 0) {
@@ -502,6 +509,30 @@ class homeboard extends eqLogic {
 	private static function forgetCaches() {
 		homeboardState::$tilesCache = array();
 		homeboardState::$actionsCache = array();
+	}
+
+	/* Duplication Jeedom (bouton « Dupliquer ») : le clone garde la
+	   configuration du modèle, donc son slug, et la table des tuiles est propre
+	   au plugin. Sans cette surcharge, la copie partageait l'adresse de
+	   l'original et n'avait aucune tuile. */
+	public function copy($_name) {
+		$copy = parent::copy($_name);
+		if (!is_object($copy) || !(int) $copy->getId()) {
+			return $copy;
+		}
+		$copy->setConfiguration('slug', self::uniqueSlug($copy->getName(), (int) $copy->getId()));
+		$copy->save();
+		$rows = DB::Prepare('SELECT room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos
+			FROM homeboard_tile WHERE eq_id = ? ORDER BY pos, id', array((int) $this->getId()), DB::FETCH_TYPE_ALL);
+		foreach ((array) $rows as $r) {
+			DB::Prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+				array((int) $copy->getId(), (int) $r['room_id'], (int) $r['cmd_id'], (int) $r['scenario_id'],
+					(string) $r['label'], (string) $r['kind'], (string) $r['icon'], (string) $r['size'],
+					(int) $r['isFavorite'], (int) $r['pos']));
+		}
+		self::forgetBoards();
+		return $copy;
 	}
 
 	private static function setConfigurationArray($_eq, $_conf) {
@@ -618,7 +649,9 @@ class homeboard extends eqLogic {
 	 * ============================================================ */
 
 	public static function installDefaults() {
-		if (config::byKey('homeName', self::PLUGIN_ID, null) === null) {
+		/* config::byKey() renvoie '' (et non null) pour une clé absente quand le
+		   défaut est null : sentinelle textuelle pour détecter le premier lancement. */
+		if (config::byKey('homeName', self::PLUGIN_ID, '__hb_absent__') === '__hb_absent__') {
 			config::save('homeName', 'Maison', self::PLUGIN_ID);
 		}
 		if (config::byKey('showClock', self::PLUGIN_ID, null) === null) {
@@ -747,6 +780,10 @@ class homeboard extends eqLogic {
 
 	public static function deleteRoom($_id) {
 		$id = (int) $_id;
+		$used = DB::Prepare('SELECT COUNT(*) AS n FROM homeboard_tile WHERE room_id = ?', array($id), DB::FETCH_TYPE_ROW);
+		if (is_array($used) && (int) $used['n'] > 0) {
+			throw new Exception('Cette pièce contient ' . (int) $used['n'] . ' tuile(s) : déplace-les ou supprime-les d\'abord');
+		}
 		/* Suppression et détachement dans la même transaction : sans elle, un
 		   échec du second UPDATE laissait la pièce supprimée et des tuiles
 		   pointées vers une pièce inexistante — donc invisibles. */
@@ -835,6 +872,11 @@ class homeboard extends eqLogic {
 		if ($roomId > 0 && !self::roomExists($roomId)) {
 			$roomId = 0;
 		}
+		/* Une tuile sans pièce n'apparaît sur aucun tableau (accessibleTiles
+		   filtre sur room_id) : pour un nouvel ajout, la pièce est exigée. */
+		if ($id === 0 && $roomId <= 0) {
+			throw new Exception('Choisis une pièce pour cette tuile');
+		}
 		$pos = isset($_data['pos']) ? (int) $_data['pos'] : 0;
 		if ($id > 0) {
 			/* Une tuile d'un autre tableau ne se modifie pas depuis celui-ci. */
@@ -867,7 +909,7 @@ class homeboard extends eqLogic {
 
 	public static function deleteTile($_id) {
 		self::assertTileInBoard($_id);
-		DB::Prepare('DELETE FROM homeboard_tile WHERE id = ?', array((int) $_id));
+		DB::Prepare('DELETE FROM homeboard_tile WHERE id = ? AND eq_id = ?', array((int) $_id, self::boardId()));
 		self::forgetCaches();
 	}
 
@@ -897,20 +939,31 @@ class homeboard extends eqLogic {
 		if (count($rows) > 500) {
 			throw new Exception('Trop de lignes à enregistrer (500 maximum)');
 		}
-		$stored = array();
-		foreach (self::tiles() as $t) {
-			$stored[(int) $t['id']] = $t;
-		}
 		$updated = 0;
 		$errors = array();
+		$seen = array();
 		$db = DB::getConnection();
 		$db->beginTransaction();
 		try {
+			/* État de référence lu et verrouillé dans la transaction : une autre
+			   session ne peut pas modifier une tuile entre la lecture et
+			   l'écriture. */
+			$stored = array();
+			$locked = DB::Prepare('SELECT * FROM homeboard_tile WHERE eq_id = ? ORDER BY pos, id FOR UPDATE',
+				array(self::boardId()), DB::FETCH_TYPE_ALL);
+			foreach ((array) $locked as $t) {
+				$stored[(int) $t['id']] = $t;
+			}
 			foreach ($rows as $row) {
 				if (!is_array($row) || empty($row['id'])) {
 					continue;
 				}
 				$id = (int) $row['id'];
+				if (isset($seen[$id])) {
+					$errors[] = 'Tuile ' . $id . ' : envoyée deux fois dans la même demande';
+					continue;
+				}
+				$seen[$id] = true;
 				if (!isset($stored[$id])) {
 					$errors[] = 'Tuile ' . $id . ' introuvable';
 					continue;
@@ -1123,7 +1176,30 @@ class homeboard extends eqLogic {
 		return (string) $_value;
 	}
 
+	/* Équipement parent d'une commande : il doit exister et être activé.
+	   Jeedom sert encore la dernière valeur d'une commande d'information
+	   appartenant à un équipement désactivé (cache d'execCmd) : elle est
+	   présentée comme indisponible au lieu de passer pour une mesure actuelle. */
+	private static function cmdEnabled($_cmd) {
+		$eq = is_object($_cmd) ? $_cmd->getEqLogic() : null;
+		return (is_object($eq) && (int) $eq->getIsEnable() === 1);
+	}
+
+	private static function stateUnavailable($_cmd) {
+		return array(
+			'id' => (int) $_cmd->getId(),
+			'value' => null,
+			'display' => 'Indisponible',
+			'unit' => (string) $_cmd->getUnite(),
+			'on' => null,
+			'unavailable' => true,
+		);
+	}
+
 	public static function stateOf($_cmd) {
+		if (!self::cmdEnabled($_cmd)) {
+			return self::stateUnavailable($_cmd);
+		}
 		$value = $_cmd->execCmd();
 		return array(
 			'id' => (int) $_cmd->getId(),
@@ -1183,7 +1259,8 @@ class homeboard extends eqLogic {
 		if ($stateCmd->getType() !== 'info') {
 			return null;
 		}
-		$caps['canExec'] = (!is_object($eq) || !method_exists($eq, 'hasRight')) ? true : (bool) $eq->hasRight('x');
+		$caps['canExec'] = ((!is_object($eq) || !method_exists($eq, 'hasRight')) ? true : (bool) $eq->hasRight('x'))
+			&& self::cmdEnabled($cmd);
 		$extra = array();
 		foreach (array('temp', 'setpoint', 'bri') as $key) {
 			if (!empty($caps[$key])) {
@@ -1416,11 +1493,9 @@ class homeboard extends eqLogic {
 			throw new Exception('Les scénarios sont désactivés dans Jeedom');
 		}
 		$launched = $sc->launch();
-		return array(
-			'launched' => (bool) $launched,
-			'name' => (string) $sc->getName(),
-			'state' => (string) $sc->getState(),
-		);
+		/* La réponse ne contient que l'accusé : le nom et l'état d'un scénario
+		   ne sont renvoyés que sur le droit de lecture (scenarioStates). */
+		return array('launched' => (bool) $launched);
 	}
 
 	public static function scenarioStates($_ids) {
@@ -1449,6 +1524,7 @@ class homeboard extends eqLogic {
 	 * ============================================================ */
 
 	public static function history($_cmdId, $_period = 'day') {
+		self::assertBoardReadable('historique');
 		$cmd = cmd::byId((int) $_cmdId);
 		if (!is_object($cmd) || $cmd->getType() !== 'info') {
 			return array('points' => array());
@@ -1646,6 +1722,7 @@ class homeboard extends eqLogic {
 	 * ============================================================ */
 
 	public static function values($_ids) {
+		self::assertBoardReadable('valeurs');
 		$out = array();
 		foreach ((array) $_ids as $id) {
 			$id = (int) $id;
@@ -1658,6 +1735,17 @@ class homeboard extends eqLogic {
 			}
 			$eq = $cmd->getEqLogic();
 			if (is_object($eq) && method_exists($eq, 'hasRight') && !$eq->hasRight('r')) {
+				continue;
+			}
+			if (!self::cmdEnabled($cmd)) {
+				$out[$id] = array(
+					'value' => null,
+					'display' => 'Indisponible',
+					'unit' => (string) $cmd->getUnite(),
+					'on' => null,
+					'ts' => 0,
+					'unavailable' => true,
+				);
 				continue;
 			}
 			$value = $cmd->execCmd();
@@ -1779,6 +1867,9 @@ class homeboard extends eqLogic {
 		if (is_object($eq) && method_exists($eq, 'hasRight') && !$eq->hasRight('x')) {
 			throw new Exception('401 Unauthorized');
 		}
+		if (is_object($eq) && (int) $eq->getIsEnable() !== 1) {
+			throw new Exception('Équipement désactivé dans Jeedom');
+		}
 		/* Protections natives de Jeedom : une commande qui exige une confirmation
 		   ou un code d'accès n'est pas exécutable sans interface pour les demander.
 		   Le point d'entrée cmd.ajax du cœur les contrôle, execCmd() non : on
@@ -1846,7 +1937,10 @@ class homeboard extends eqLogic {
 			}
 			$cmd->execCmd(array($key => $_value));
 		}
-		log::add(self::PLUGIN_ID, 'debug', 'Exécution de ' . $cmd->getHumanName() . ($_value !== null ? ' (' . $_value . ')' : ''));
+		/* La valeur d'un message libre peut contenir des données personnelles :
+		   on journalise la commande et sa forme, jamais son texte. */
+		log::add(self::PLUGIN_ID, 'debug', 'Exécution de #' . $cmdId . ' (' . $cmd->getSubType()
+			. ($_value !== null && $_value !== '' ? ', valeur fournie' : '') . ')');
 		return true;
 	}
 

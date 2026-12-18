@@ -14,7 +14,9 @@ include_file('core', 'authentification', 'php');
    domaine (l'IP locale et le DNS Jeedom sont deux origines distinctes). */
 $hbAuth = isConnect() ? '1' : '0';
 
-$homeName = config::byKey('homeName', 'homeboard', 'Maison');
+/* Coquille générique avant authentification : le nom configuré de la maison
+   et le tableau demandé ne sont résolus que pour une session valide. */
+$homeName = $hbAuth === '1' ? (string) config::byKey('homeName', 'homeboard', 'Maison') : 'Maison';
 $cssVer = @filemtime(dirname(__FILE__) . '/../desktop/css/homeboard.css');
 $jsVer = @filemtime(dirname(__FILE__) . '/../desktop/js/homeboard.js');
 /* Le shell ne contient aucune information liée à la session : il est donc
@@ -25,7 +27,7 @@ $cfgUrl = '../../../index.php?v=d&p=plugin&id=homeboard';
 /* Tableau de bord demandé (?b=slug). Une valeur inconnue n'est pas une erreur :
    l'API retombe sur le tableau par défaut, l'affichage reste cohérent. */
 $boardSlug = '';
-if (isset($_GET['b']) && $_GET['b'] !== '') {
+if ($hbAuth === '1' && isset($_GET['b']) && $_GET['b'] !== '') {
 	/* Un tableau est un équipement Jeedom : on résout par slug ou par id. Une
 	   valeur inconnue laisse la main au tableau par défaut. */
 	$hbBoard = homeboard::board((string) $_GET['b']);

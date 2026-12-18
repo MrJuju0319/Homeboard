@@ -5,12 +5,12 @@
     "fr_FR": "Tableau de bord domotique façon Maison (Apple Home / Google Home) : pièces, tuiles de commandes configurables, application mobile installable (PWA).",
     "en_US": "Home dashboard (Apple Home / Google Home style): rooms, configurable command tiles, installable mobile app (PWA)."
   },
-  "utilization": "Ajoutez vos pièces puis vos tuiles (une commande Jeedom pilote une tuile : lumière, thermostat, sonde, volet, prise). Ouvrez ensuite le tableau de bord et installez-le sur votre téléphone depuis le navigateur.",
+  "utilization": "Ajoutez vos pièces puis vos tuiles (une commande Jeedom pilote une tuile : lumière, thermostat, sonde, volet, prise, caméra, scène ou bouton poussoir). Chaque tableau est un équipement Jeedom à part, avec sa propre adresse PWA. Ouvrez ensuite le tableau de bord et installez-le sur votre téléphone depuis le navigateur.",
   "licence": "AGPL",
   "author": "Julien Bellier",
   "require": "4.4",
   "category": "organization",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "changelog": "",
   "documentation": "",
   "language": [

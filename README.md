@@ -57,12 +57,12 @@ aucun build : PHP + JS natif.
 1. Copier le dossier `homeboard/` dans `/var/www/html/plugins/`, propriétaire
    `www-data:www-data`.
 2. Plugins → Gestion des plugins → Homeboard → **Activer**.
-3. Ouvrir la configuration du plugin, section **Import automatique** :
-   « Analyser mes équipements » liste une tuile par appareil avec le type déjà
-   deviné. Décochez ce que vous ne voulez pas, changez le **type de tuile** ou le
-   libellé ligne par ligne, puis « Importer la sélection » : les pièces
-   manquantes sont créées automatiquement (icône déduite du nom).
-4. Ajuster ensuite dans **Pièces** et **Tuiles** (ordre, taille, favori, icône,
+3. Créer un tableau (Gestion → Mes tableaux de bord → Ajouter), puis ouvrir sa
+   page et l'onglet **Import** : « Analyser » liste une tuile par appareil avec
+   le type déjà deviné. Décochez ce que vous ne voulez pas, changez le **type de
+   tuile** ou le libellé ligne par ligne, puis « Importer la sélection » : les
+   pièces manquantes sont créées automatiquement (icône déduite du nom).
+4. Ajuster ensuite dans **Tuiles** et **Pièces** (ordre, taille, favori, icône,
    type de chaque commande).
 
 ## Application mobile
@@ -72,10 +72,11 @@ aucun build : PHP + JS natif.
   d'adresse. Le service worker met les assets en cache ; les valeurs restent
   temps réel via l'API Jeedom (session obligatoire, donc sur le LAN ou via le
   VPN / le reverse proxy).
-- Page Jeedom : `index.php?v=d&p=homeboard&m=homeboard` s'affiche **en plein
-  écran** (barre Jeedom masquée, comme un design en `&fullscreen=1`). Le bouton
-  ↙ en haut à droite rend l'habillage Jeedom, et l'URL `…&fullscreen=0` fait de
-  même de façon permanente.
+- Page Jeedom : `index.php?v=d&p=homeboard&m=homeboard&board=<id|slug>` s'affiche
+  **en plein écran** (barre Jeedom masquée, comme un design en `&fullscreen=1`).
+  Sans paramètre `board` (ou `b`), l'adresse ouvre la **gestion** des tableaux.
+  Le bouton ↙ en haut à droite rend l'habillage Jeedom, et l'URL `&fullscreen=0`
+  fait de même de façon permanente.
 
 - En **HTTPS**, le service worker met le shell en cache (démarrage instantané,
   écran d'erreur propre hors ligne). En HTTP simple, l'ajout à l'écran d'accueil
@@ -106,10 +107,12 @@ aucun build : PHP + JS natif.
   affichées. Une seule requête part, au relâchement ; pendant le glissement
   l'affichage suit sans rien envoyer. Le geste appartient au curseur : ni appui
   long, ni ouverture de feuille, ni bascule de la tuile.
-- Toutes les cibles font au moins 44 px : pilules de mode en sélecteur segmenté,
+- Les commandes tactiles visent 44 px : pilules de mode en sélecteur segmenté,
   curseurs avec une zone de 44 px de haut, piste de 8 à 10 px et pouce de 22 à
-  28 px. L'interrupteur des réglages garde sa pastille de 30 px mais sa zone de
-  frappe couvre 44 px.
+  28 px, boutons de période des graphiques, interrupteur des réglages (pastille
+  de 30 px, zone de frappe 44 px). Un thermomètre à nombreux modes reste
+  possiblement plus étroit : la cible de 44 px y est une visée, pas une garantie
+  mesurée sur tout écran.
 - Retour d'appui immédiat (échelle + luminosité) et vibration courte sur Android ;
   les actions basculent en optimiste, la confirmation arrive ensuite.
 - Le curseur de luminosité n'est plus dans la tuile : sur un écran tactile il se
@@ -169,6 +172,8 @@ Chaque tableau porte :
   l'adresse qu'on installe sur l'écran concerné. `?b=<id>` fonctionne aussi.
   Sans paramètre, l'adresse sert le premier tableau créé ; un slug inconnu y
   retombe également, pour qu'un lien périmé affiche encore quelque chose.
+  Le manifeste PWA est lié au tableau (`?b=` dans `start_url` et `id`), pour
+  qu'une application installée depuis « Mur du salon » redémarre sur ce tableau.
   L'adresse proposée reprend le domaine depuis lequel la configuration est
   ouverte : collée telle quelle, elle garde la session Jeedom. **L'IP locale et
   le DNS Jeedom sont deux origines distinctes** — une session ouverte sur l'une
@@ -207,8 +212,9 @@ Le plugin n'a plus de configuration propre pour les tableaux : la page
 horloge, rythme de rafraîchissement) et les pièces.
 
 > **Migration depuis une version antérieure à 0.6.** Les tableaux qui vivaient
-> dans la table `homeboard_board` sont convertis en équipements au premier
-> chargement. La table d'origine n'est **jamais supprimée** : elle est renommée
+> dans la table `homeboard_board` sont convertis en équipements par les hooks
+> d'installation et de mise à jour du plugin (création des tables au passage),
+> puis la migration est vérifiée à chaque chargement de l'administration. La table d'origine n'est **jamais supprimée** : elle est renommée
 > `homeboard_board_old` et **c'est elle qui sert de sauvegarde** — aucun fichier
 > de sauvegarde n'est écrit dans le répertoire du plugin, qui est servi par le
 > serveur web (les `.json` y sont refusés par Jeedom, mais ce n'est pas une
@@ -238,8 +244,9 @@ Deux types de tuiles déclenchent une action au lieu d'afficher un état.
 - **Scène** : dans la configuration, section « Scènes », chaque scénario actif a
   un bouton *Ajouter* ; la pièce d'accueil se choisit au-dessus de la liste. Un
   appui lance le scénario, la sous-ligne de la tuile affiche l'accusé (« Envoi… »,
-  « En cours… », « Terminé ») en interrogeant l'état réel du scénario. Les
-  scénarios désactivés ne sont ni proposés ni conservés à l'affichage.
+  « En cours… », « Terminé ») en interrogeant l'état réel du scénario. Un
+  scénario désactivé après coup s'affiche encore dans l'administration avec son
+  bouton désactivé ; côté tableau, son lancement est refusé.
 - **Bouton** : une tuile dont la commande est de type *action* (virtuel sans
   retour d'état). La recherche de commande les propose désormais ; choisir une
   action force le type « Bouton ». La tuile affiche « Envoyé » puis revient à
@@ -260,8 +267,10 @@ Deux types de tuiles déclenchent une action au lieu d'afficher un état.
 Un tableau de bord qui affiche une valeur morte comme si elle était vivante
 ment. Deux cas sont distingués, sans aucun réglage :
 
-- **Aucune valeur** : la commande n'a jamais rien renvoyé (capteur muet,
-  commande supprimée, équipement désactivé). La tuile prend une bordure
+- **Aucune valeur / indisponible** : la commande n'a jamais rien renvoyé, elle
+  a été supprimée, ou son équipement est désactivé (« Indisponible »). Une
+  commande disparue de la réponse du serveur passe en « — » au polling suivant.
+  La tuile prend une bordure
   pointillée, la valeur passe en italique grise et la sous-ligne affiche
   « Aucune valeur » — au lieu d'annoncer « Éteinte » ou zéro. Trois indices
   (bordure, style, mot), dont deux lisibles en noir et blanc.
@@ -395,8 +404,9 @@ JavaScript, la validation de `plugin_info/info.json`, les tests purs, et un
 **garde anti-fuite** (`php tools/scan-secrets.php`) : le workflow échoue si une
 adresse privée (10/8, 172.16/12, 192.168/16), un domaine personnel, un bloc de
 clé privée ou une valeur de type secret apparaît dans les fichiers livrés — PHP,
-JS, CSS, JSON, Markdown, YAML et `.github/` (seul `.git`, qui contient
-l'historique, est écarté). Ce n'est pas un scanner de secrets complet
+JS, CSS, JSON, Markdown, YAML, JSON, shell et `.github/`. Sont écartés `.git`
+(historique), `node_modules`, `vendor`, `screenshots` et le script lui-même. La
+sortie ne recopie jamais la ligne fautive, seulement fichier, ligne et motif. Ce n'est pas un scanner de secrets complet
 (gitleaks, trufflehog) : c'est un filet ciblé, sans dépendance, qui doit rester
 strict plutôt que permissif.
 
