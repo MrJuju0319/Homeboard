@@ -75,7 +75,10 @@
 		sheet: null,
 		sparks: {},
 		sparkTs: {},
-		favById: {}
+		favById: {},
+		locked: false,
+		abort: null,
+		wakeTimer: null
 	};
 
 	/* Préférences d'affichage : conservées dans le navigateur, donc propres à
@@ -83,7 +86,10 @@
 	   réglages différents sans rien stocker côté Jeedom. */
 	var PREF_KEY = 'hb:prefs';
 	var PREFS = { density: 'normal', widgets: 1, sections: 1, screen: 0 };
-	var wake = { sentinel: null };
+	/* Un seul objet de verrou d'écran (préférence « Écran allumé » ou mode
+	   mural) avec une demande en cours partagée : deux requêtes simultanées
+	   ne peuvent plus se marcher dessus. */
+	var wake = { lock: null, pending: false };
 
 	/* ------------------------------------------------------------------ */
 	/*  Utilitaires                                                        */
@@ -108,6 +114,14 @@
 		var opts = { credentials: 'same-origin', cache: 'no-store' };
 		var ctrl = ('AbortController' in window) ? new AbortController() : null;
 		var timer = null;
+		if (S.abort) {
+			if (S.abort.signal && S.abort.signal.aborted) {
+				return Promise.reject(new Error('Application fermée'));
+			}
+			if (S.abort.signal && ctrl) {
+				S.abort.signal.addEventListener('abort', function () { try { ctrl.abort(); } catch (e) {} });
+			}
+		}
 		if (ctrl) {
 			opts.signal = ctrl.signal;
 			/* Une requête qui ne revient jamais laissait S.polling à true :
@@ -130,6 +144,7 @@
 				if (r.status === 401 || r.status === 403) {
 					var e1 = new Error('Session expirée ou droits insuffisants — recharge la page');
 					e1.session = true;
+					lockSession(e1.message);
 					throw e1;
 				}
 				if (!r.ok) { throw new Error('Erreur HTTP ' + r.status); }
@@ -139,13 +154,19 @@
 					   a expiré : le dire clairement plutôt qu'une erreur JSON. */
 					var e2 = new Error('Réponse inattendue (session expirée ?) — recharge la page');
 					e2.session = true;
+					lockSession(e2.message);
 					throw e2;
 				}
 				return r.json().then(null, function (e) { done(); throw e; });
 			})
 			.then(function (j) {
 				done();
-				if (!j || j.state !== 'ok') { throw new Error((j && j.result) ? j.result : 'Erreur API'); }
+				if (!j || j.state !== 'ok') {
+					var jm = (j && j.result) ? String(j.result) : 'Erreur API';
+					var je = new Error(jm);
+					if (/^401/.test(jm)) { je.session = true; }
+					throw je;
+				}
 				return j.result;
 			}, function (e) {
 				done();
@@ -154,6 +175,29 @@
 				}
 				throw e;
 			});
+	}
+
+	/* Session expirée ou droits retirés : plus de polling, plus de valeurs à
+	   l'écran (tablette partagée), un voile qui invite à se reconnecter. */
+	function lockSession(msg) {
+		if (S.locked) { return; }
+		S.locked = true;
+		clearInterval(S.timer);
+		S.timer = null;
+		S.values = {};
+		S.pending = {};
+		Object.keys(S.tiles || {}).forEach(function (k) { if (S.tiles[k]) { S.tiles[k].state = null; } });
+		if (S.sheet) { closeSheet(); }
+		if (document.getElementById('hb-locked')) { return; }
+		var ov = document.createElement('div');
+		ov.id = 'hb-locked';
+		ov.setAttribute('role', 'alert');
+		ov.style.cssText = 'position:fixed;inset:0;z-index:9600;display:flex;align-items:center;justify-content:center;' +
+			'padding:24px;background:#09090b;color:#fafafa;font:600 15px/1.5 system-ui,-apple-system,sans-serif;text-align:center';
+		ov.innerHTML = '<div style="max-width:320px">' + esc(msg || 'Session expirée — reconnecte-toi à Jeedom') +
+			'<br><button type="button" style="margin-top:16px;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid #52525b;' +
+			'background:#18181b;color:#fafafa;font:inherit;cursor:pointer" onclick="location.reload()">Se reconnecter</button></div>';
+		document.body.appendChild(ov);
 	}
 
 	function toast(msg) {
@@ -218,7 +262,17 @@
 	   annonce une borne que le doigt ne peut jamais atteindre. */
 	function alignedMax(min, max, step) {
 		if (!(step > 0) || !(max > min)) { return max; }
-		return Math.round((min + Math.floor((max - min) / step) * step) * 10000) / 10000;
+		/* +1e-9 comme côté PHP : 20..20,2 pas 0,1 donne 1,999999999999993 en
+		   virgule flottante, et sans tolérance la borne perdait un cran. */
+		return Math.round((min + Math.floor((max - min) / step + 1e-9) * step) * 10000) / 10000;
+	}
+
+	/* Nombre de décimales utiles d'un pas (0,5 → 1 ; 0,25 → 2 ; 1 → 0). */
+	function stepDec(step) {
+		var t = String(step);
+		if (t.indexOf('e-') >= 0) { return Math.min(4, Number(t.split('e-')[1]) || 0); }
+		var pt = t.split('.')[1] || '';
+		return Math.min(4, pt.length);
 	}
 
 	function tileState(t) {
@@ -325,26 +379,36 @@
 		b.classList.toggle('hb-d-large', PREFS.density === 'large');
 		b.classList.toggle('hb-no-widgets', !Number(PREFS.widgets));
 		b.classList.toggle('hb-no-sections', !Number(PREFS.sections));
-		if (!Number(PREFS.screen) && wake.sentinel) {
-			/* Sans libération explicite, décocher « Écran allumé » ne rendait
-			   l'écran à la veille qu'après avoir quitté ou masqué la page. */
-			wake.sentinel.release().catch(function () {});
-			wake.sentinel = null;
-		}
-		keepAwake();
+		syncAwake();
 	}
 
 	/* Écran maintenu allumé : le navigateur n'accorde le verrou qu'après un geste
 	   de l'utilisateur, d'où l'appel depuis le premier appui. Sur une tablette
 	   murale, c'est la différence entre un tableau vivant et un écran noir. */
-	function keepAwake() {
-		if (!Number(PREFS.screen) || !('wakeLock' in navigator)) { return; }
-		if (wake.sentinel || wall.lock || document.hidden) { return; }
-		navigator.wakeLock.request('screen').then(function (s) {
-			wake.sentinel = s;
-			s.addEventListener('release', function () { wake.sentinel = null; });
-		}).catch(function () {});
+	function awakeNeeded() {
+		if (document.hidden || S.dead) { return false; }
+		return !!Number(PREFS.screen) || !!(S.home && Number(S.home.wallMode));
 	}
+
+	/* Point d'entrée unique du verrou d'écran. */
+	function syncAwake() {
+		if (!('wakeLock' in navigator)) { return; }
+		if (!awakeNeeded()) {
+			if (wake.lock && wake.lock.release) { try { wake.lock.release(); } catch (e) {} }
+			wake.lock = null;
+			return;
+		}
+		if (wake.lock || wake.pending) { return; }
+		wake.pending = true;
+		navigator.wakeLock.request('screen').then(function (l) {
+			wake.pending = false;
+			if (!awakeNeeded()) { try { l.release(); } catch (e) {} return; }
+			wake.lock = l;
+			l.addEventListener('release', function () { if (wake.lock === l) { wake.lock = null; } });
+		}).catch(function () { wake.pending = false; });
+	}
+
+	function keepAwake() { syncAwake(); }
 
 	function buildShell() {
 		root.innerHTML = '<div class="hb-app">' +
@@ -565,14 +629,7 @@
 
 	/* Empêche la mise en veille de l'écran mural quand le navigateur l'autorise
 	   (Wake Lock : HTTPS + geste utilisateur). Silencieux sinon. */
-	function wallLock() {
-		if (!S.home || !Number(S.home.wallMode)) { return; }
-		if (!('wakeLock' in navigator) || wall.lock || wake.sentinel) { return; }
-		navigator.wakeLock.request('screen').then(function (l) {
-			wall.lock = l;
-			l.addEventListener('release', function () { wall.lock = null; });
-		}).catch(function () {});
-	}
+	function wallLock() { syncAwake(); }
 
 	function wallWake() {
 		if (!S.home || !Number(S.home.wallMode)) { return; }
@@ -623,10 +680,7 @@
 				});
 				document.removeEventListener('visibilitychange', wallOnVisible);
 				wall.bound = false;
-				if (wall.lock) {
-					wall.lock.release().catch(function () {});
-					wall.lock = null;
-				}
+				syncAwake();
 			} else {
 				wallIdle();
 			}
@@ -799,10 +853,19 @@
 		var a = normMode(m.name);
 		if (!a) { return false; }
 		if (a === b) { return true; }
-		/* Un préfixe seulement (« eco » vs « eco nuit ») : deux mots au moins,
-		   sinon on allumait plusieurs boutons à la fois. */
-		if (a.length >= 4 && b.length >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) { return true; }
-		return false;
+		/* Égalité exacte prioritaire sur l'ensemble des modes : « Confort »
+		   ne s'allume pas quand l'état est « Confort nuit » si ce mode existe
+		   à part. Sinon le préfixe n'est accepté que s'il désigne un seul
+		   mode. */
+		var exact = 0, pref = 0;
+		(c.modes || []).forEach(function (x) {
+			var n = normMode(x.name);
+			if (!n) { return; }
+			if (n === b) { exact++; }
+			else if (n.length >= 4 && b.length >= 4 && (n.indexOf(b) === 0 || b.indexOf(n) === 0)) { pref++; }
+		});
+		if (exact > 0) { return false; }
+		return pref === 1;
 	}
 
 	function thermostatHtml(t, showRoom) {
@@ -998,6 +1061,7 @@
 	}
 
 	function loadSparks() {
+		var pending = [];
 		S.charts.forEach(function (ch) {
 			/* Le cache survit à la reconstruction de la vue Graphiques : on
 			   redessine donc toujours depuis lui, au lieu de sortir dès qu'il
@@ -1007,13 +1071,15 @@
 				paintSpark(ch, S.sparks[ch.cmd_id]);
 				return;
 			}
-			api({ action: 'history', cmd_id: ch.cmd_id, period: 'day' }).then(function (h) {
+			var req = api({ action: 'history', cmd_id: ch.cmd_id, period: 'day' }).then(function (h) {
 				S.sparks[ch.cmd_id] = h;
 				S.sparkTs[ch.cmd_id] = Date.now();
 				paintSpark(ch, h);
 				sortChartCards();
 			}).catch(function () {});
+			pending.push(req);
 		});
+		return pending.length ? Promise.all(pending) : Promise.resolve();
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -1428,14 +1494,21 @@
 	/* Feuille de détail — lumière : interrupteur et curseur de luminosité. */
 	function detailLightHtml(t, c, on) {
 		var bri = c.bri ? num(val(c.bri) ? val(c.bri).value : null) : null;
-		var html = '<div class="hb-detail__row"><button class="hb-bigbtn' + (on ? ' is-primary' : '') +
-			'" data-act="toggle">' + svg('power') + '<span>' + (on ? 'Allumée' : 'Éteinte') +
+		/* État inconnu (valeur absente ou équipement désactivé) : la feuille ne
+		   doit pas annoncer « Éteinte » à la place de l'utilisateur. */
+		var unknown = isUnknown(c.state || (t.state && t.state.id));
+		var html = '<div class="hb-detail__row"><button class="hb-bigbtn' + (on && !unknown ? ' is-primary' : '') +
+			'" data-act="toggle">' + svg('power') + '<span>' + (unknown ? 'État inconnu' : (on ? 'Allumée' : 'Éteinte')) +
 			'</span></button></div>';
 		if (c.briSet && c.bri) {
 			var bmin = num(c.briMin); if (bmin === null) { bmin = 0; }
 			var bmax = num(c.briMax); if (bmax === null) { bmax = 100; }
 			var bstep = num(c.briStep) || 1;
-			var b = bri === null ? bmin : Math.round(bri);
+			/* Quantifié sur le pas réel : un variateur 0..254 ou un pas 0,25
+			   affichait un entier qui ne correspondait pas à la commande. */
+			var b = (bri === null) ? Math.max(bmin, Math.round((0 - bmin) / bstep) * bstep + bmin)
+				: Math.min(bmax, Math.max(bmin, Math.round((bri - bmin) / bstep) * bstep + bmin));
+			b = Math.round(b * 1000) / 1000;
 			var bpct = briPct(t, b);
 			html += '<div class="hb-slider">' +
 				'<input type="range" min="' + bmin + '" max="' + bmax + '" step="' + bstep +
@@ -1470,9 +1543,11 @@
 			   « 5 °C » comme une vraie consigne. */
 			var cur = (setp === null) ? smin : Math.min(smax, Math.max(smin, setp));
 			var spct = Math.round((cur - smin) / (smax - smin) * 100);
-			var sdec = (String(sstep).split('.')[1] || '').length;
+			/* Précision déduite du pas : un thermostat au pas de 0,25 affiche
+			   la valeur réellement commandée, pas une décimale tronquée. */
+			var sdec = Math.max(1, stepDec(sstep));
 			html += '<div class="hb-setp">' +
-				'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, 1)) + '<small>°C</small></div>' +
+				'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, sdec)) + '<small>°C</small></div>' +
 				'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
 				'" max="' + smax + '" step="' + sstep + '" value="' + cur + '" data-fill="' + spct +
 				'" aria-label="Consigne de température">' +
@@ -1558,6 +1633,11 @@
 
 	function refreshDetail() {
 		if (!S.sheet || S.sheet.kind !== 'detail' || S.dragging) { return; }
+		/* Reconstruction évitée tant qu'un contrôle du panneau a le focus
+		   (clavier, lecteur d'écran) : sinon le focus disparaissait à chaque
+		   polling réussi. Il est repris au cycle suivant. */
+		if (S.sheet.el && S.sheet.el.contains(document.activeElement) &&
+			document.activeElement && document.activeElement.tagName !== 'BODY') { return; }
 		/* Ne jamais reconstruire le panneau pendant un appui : le bouton serait
 		   détruit avant que son click ne parte. */
 		if (S.sheet.pressing) {
@@ -1772,13 +1852,29 @@
 			S.renderDeferred = false;
 			refreshTiles();
 		}
+		if (!S.dragging && S.sheet && S.sheet.kind === 'detail') {
+			refreshDetail();
+		}
 	}
 
 	/* Rafraîchissement ciblé : ne remplace que les tuiles dont la valeur change */
 	function refreshTiles() {
 		if (S.dead) { return; }
 		if (S.dragging) { S.renderDeferred = true; return; }
-		if (S.active === 'charts') { return; }
+		if (S.active === 'charts') {
+			/* Vue Graphiques ouverte : les mini-courbes et statistiques
+			   expiraient (10 min) sans jamais être rechargées tant que la vue
+			   restait affichée. */
+			var nowS = Date.now();
+			var hasExpired = S.charts.some(function (ch) {
+				return !S.sparkTs[ch.cmd_id] || (nowS - S.sparkTs[ch.cmd_id]) > 600000;
+			});
+			if (hasExpired && !S.sparkBusy) {
+				S.sparkBusy = true;
+				loadSparks().then(function () { S.sparkBusy = false; }, function () { S.sparkBusy = false; });
+			}
+			return;
+		}
 		Object.keys(S.tiles).forEach(function (id) {
 			var t = S.tiles[id];
 			var sig = tileSig(t);
@@ -2027,6 +2123,10 @@
 			if (e.key !== 'Enter' && e.key !== ' ') { return; }
 			var el = e.target.closest ? e.target.closest('[data-tile]') : null;
 			if (!el) { return; }
+			/* Carte graphique : elle porte data-chart ET data-tile ; Entrée ou
+			   Espace doit ouvrir l'historique (clic natif du bouton), pas
+			   basculer l'appareil. */
+			if (el.hasAttribute('data-chart')) { return; }
 			/* Un bouton ou curseur à l'intérieur de la tuile garde son propre
 			   comportement clavier. */
 			if (e.target !== el && e.target.closest('button, input, select, textarea, a')) { return; }
@@ -2117,9 +2217,14 @@
 			}
 		});
 
-		root.addEventListener('pointerup', function () {
+		root.addEventListener('pointerup', function (e) {
 			clearTimeout(press.timer);
 			press.timer = null;
+			/* Curseur relâché sans événement change (retour à la valeur de
+			   départ) : le glissement est fini, sinon le rendu restait différé. */
+			if (e.target && e.target.matches && e.target.matches('input[type="range"]')) {
+				setDragging(false);
+			}
 		});
 
 		root.addEventListener('pointercancel', function () {
@@ -2169,7 +2274,7 @@
 	}
 
 	function poll() {
-		if (S.dead || document.hidden || S.polling) { return; }
+		if (S.dead || S.locked || document.hidden || S.polling) { return; }
 		var ids = collectIds();
 		if (!ids.length) { return; }
 		S.polling = true;
@@ -2216,7 +2321,11 @@
 			if (wall.asleep) { wallPaint(); }
 			refreshWidgets();
 			S.polling = false;
-		}).catch(function () { S.polling = false; status(false); });
+		}).catch(function (e) {
+			S.polling = false;
+			if (e && e.session) { lockSession(e.message); return; }
+			status(false);
+		});
 	}
 
 	function schedule() {
@@ -2281,6 +2390,7 @@
 			});
 		}
 		loadPrefs();
+		S.abort = ('AbortController' in window) ? new AbortController() : null;
 		applyPrefs();
 		/* Le verrou d'écran ne peut être demandé qu'après un geste : on réessaie
 		   à chaque appui tant qu'il n'est pas obtenu. */
@@ -2322,23 +2432,16 @@
 		});
 
 		document.addEventListener('visibilitychange', function () {
-			if (!document.hidden) { poll(); }
+			if (document.hidden) {
+				if (S.dragging) { setDragging(false); }
+				syncAwake();
+				return;
+			}
+			syncAwake();
+			poll();
 		});
 
-		S.clockTimer = setInterval(function () {
-			/* L'âge et l'état « périmé » dépendent du temps, pas seulement des
-			   valeurs : un redessin régulier les met à jour même sans nouvelle
-			   mesure (sonde muette). */
-			if (!S.dragging && S.active !== 'charts') { refreshTiles(); }
-			var c = document.getElementById('hb-clock');
-			if (!c) { return; }
-			var now = new Date();
-			c.textContent = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-			var d = document.getElementById('hb-date');
-			if (d) { d.textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); }
-			var sum = document.getElementById('hb-summary');
-			if (sum) { sum.textContent = summary(); }
-		}, 20000);
+		S.clockTimer = setInterval(clockTick, 20000);
 
 		window.addEventListener('beforeinstallprompt', function (e) {
 			e.preventDefault();
@@ -2357,13 +2460,48 @@
 			});
 			hbGuard.observe(document.body, { childList: true, subtree: true });
 		}
-		window.addEventListener('pagehide', destroy);
+		window.addEventListener('pagehide', function (e) {
+			/* Restauration depuis le cache de navigation (bfcache) : on met en
+			   pause au lieu de détruire, sinon la page revenait figée. */
+			if (e.persisted) {
+				clearInterval(S.timer); S.timer = null;
+				clearInterval(S.clockTimer);
+				clearInterval(wall.clockTimer); clearInterval(wall.driftTimer);
+				clearTimeout(wall.timer);
+				S.paused = true;
+				return;
+			}
+			destroy();
+		});
+		window.addEventListener('pageshow', function (e) {
+			if (!e.persisted || !S.paused || S.dead || S.locked) { return; }
+			S.paused = false;
+			schedule();
+			poll();
+			S.clockTimer = setInterval(clockTick, 20000);
+			applyWallMode();
+		});
 	}
 
 	/* Jeedom navigue de page en page sans recharger le document : quand
 	   #hb-root disparaît, intervalles, verrous et voile doivent être libérés
 	   (sinon un second polling tourne en parallèle des écouteurs de l'ancienne
 	   vue). */
+	/* Horloge, âge des mesures et résumé : un seul tic partagé par le
+	   démarrage et la reprise après bfcache. */
+	function clockTick() {
+		if (S.dead) { return; }
+		if (!S.dragging && S.active !== 'charts') { refreshTiles(); }
+		var c = document.getElementById('hb-clock');
+		if (!c) { return; }
+		var now = new Date();
+		c.textContent = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+		var d = document.getElementById('hb-date');
+		if (d) { d.textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); }
+		var sum = document.getElementById('hb-summary');
+		if (sum) { sum.textContent = summary(); }
+	}
+
 	function destroy() {
 		if (S.dead) { return; }
 		S.dead = true;
@@ -2371,12 +2509,23 @@
 		clearInterval(S.clockTimer);
 		clearInterval(wall.clockTimer);
 		clearInterval(wall.driftTimer);
-		if (wake.sentinel && wake.sentinel.release) { try { wake.sentinel.release(); } catch (e) {} }
-		wake.sentinel = null;
-		if (wall.lock && wall.lock.release) { try { wall.lock.release(); } catch (e) {} }
-		wall.lock = null;
-		document.body.classList.remove('hb-asleep', 'hb-noscroll');
+		clearTimeout(wall.timer);
+		if (S.abort) { try { S.abort.abort(); } catch (e) {} S.abort = null; }
+		if (wake.lock && wake.lock.release) { try { wake.lock.release(); } catch (e) {} }
+		wake.lock = null;
+		wake.pending = false;
+		document.body.classList.remove('hb-asleep', 'hb-noscroll', 'hb-wall', 'hb-wall-oled',
+			'hb-live', 'hb-live-full', 'hb-d-regular', 'hb-d-compact', 'hb-d-large', 'hb-no-widgets', 'hb-no-sections');
 		if (S.sheet) { closeSheet(); }
+		['hb-search', 'hb-prefs', 'hb-sleep', 'hb-locked'].forEach(function (id) {
+			var el = document.getElementById(id);
+			if (el && el.parentNode) { el.parentNode.removeChild(el); }
+		});
+		wall.bound = false;
+		wall.asleep = false;
+		wall.el = null;
+		S.tiles = {};
+		S.rooms = [];
 	}
 
 	/* Point d'observation pour le diagnostic, actif seulement avec #debug dans

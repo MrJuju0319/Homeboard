@@ -217,6 +217,21 @@ register_shutdown_function(function () {
 /* Effectif initial des tableaux : mesuré, pas supposé — l'installation peut
    en avoir plusieurs. Les contrôles finaux comparent à cette référence. */
 $hbInitBoards = count(homeboard::boards());
+$hbInitMarker = (int) config::byKey('migratedEqLogic', 'homeboard', 0);
+
+/* Aucune commande domotique réelle ne doit être actionnée par les tests :
+   même si une protection régressait, l'espion intercepte l'exécution. */
+$GLOBALS['hbExecCalls'] = array();
+homeboardState::$execSpy = function ($_cmdId, $_value) {
+	$GLOBALS['hbExecCalls'][] = array((int) $_cmdId, $_value);
+};
+
+function legacyBackupExists() {
+	$row = DB::Prepare(
+		'SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?',
+		array('homeboard_board_old'), DB::FETCH_TYPE_ROW);
+	return is_array($row) && (int) $row['n'] > 0;
+}
 
 echo "\n[6] Cohérence classe / logique pure\n";
 check('liste des types identique', homeboard::KINDS === homeboardPure::KINDS);
@@ -388,6 +403,15 @@ if (is_array($cmdRow)) {
 	)));
 	check('tuile rangée dans son tableau', containsTile(homeboard::tiles(), $t2));
 
+	/* Tableau tiers de test (jamais une tuile réelle) pour l'appartenance. */
+	$b2b = track('board', homeboard::createBoard(array('name' => 'ZZ test board C', 'slug' => 'zz-test-board-c')));
+	homeboard::useBoard($b2b);
+	$t3 = track('tile', homeboard::saveTile(array(
+		'id' => 0, 'room_id' => $roomId, 'cmd_id' => (int) $cmdRow['cmd_id'], 'kind' => 'switch',
+		'label' => 'ZZ tuile tableau C', 'icon' => 'power', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 1,
+	)));
+	homeboard::useBoard($b2);
+
 	homeboard::useBoard($defId);
 	check('tuile d un autre tableau invisible', !containsTile(homeboard::tiles(), $t2));
 	check('tableau par défaut inchangé', count(homeboard::tiles()) === $beforeTiles, count(homeboard::tiles()) . ' vs ' . $beforeTiles);
@@ -404,7 +428,7 @@ if (is_array($cmdRow)) {
 	/* Ligne entièrement valide (mêmes champs que l'original, seul le tableau
 	   courant diffère) : l'échec doit venir de l'appartenance, pas d'une
 	   validation de commande manquante. */
-	$foreign = DB::Prepare('SELECT * FROM homeboard_tile WHERE eq_id = ? AND kind <> \'scene\' LIMIT 1', array($defId), DB::FETCH_TYPE_ROW);
+	$foreign = DB::Prepare('SELECT * FROM homeboard_tile WHERE id = ?', array($t3), DB::FETCH_TYPE_ROW);
 	$crossMsg = '';
 	try {
 		homeboard::useBoard($b2);
@@ -423,13 +447,18 @@ if (is_array($cmdRow)) {
 		homeboard::deleteTile((int) $foreign['id']);
 	}));
 	check('la tuile visée est toujours là', is_array(DB::Prepare('SELECT id FROM homeboard_tile WHERE id = ?', array((int) $foreign['id']), DB::FETCH_TYPE_ROW)));
+	/* Le tableau tiers de test disparaît avec ses tuiles. */
+	homeboard::useBoard($b2b);
+	homeboard::deleteBoard($b2b);
 }
 
 homeboard::useBoard($b2);
 homeboard::deleteBoard($b2);
 check('les tuiles du tableau supprimé disparaissent', count(DB::Prepare('SELECT id FROM homeboard_tile WHERE eq_id = ?', array($b2), DB::FETCH_TYPE_ALL)) === 0);
-check('suppression d un tableau inexistant refusée', throwsSomething(function () {
-	homeboard::deleteBoard(999999);
+$freeId = 999999;
+while (is_object(eqLogic::byId($freeId))) { $freeId++; }
+check('suppression d un tableau inexistant refusée', throwsSomething(function () use ($freeId) {
+	homeboard::deleteBoard($freeId);
 }));
 /* Le garde-fou du dernier tableau ne se teste qu'en l'absence d'autres
    tableaux réels : les tests ne suppriment jamais un tableau existant. */
@@ -516,19 +545,10 @@ homeboard::deleteBoard($b3);
 homeboard::useBoard($defId);
 check('tableau de test retiré', count(homeboard::boards()) === $hbInitBoards, (string) count(homeboard::boards()));
 
-$eqLast = eqLogic::byId($defId);
-$others = 0;
-foreach (homeboard::boards() as $b) {
-	if ((int) $b['id'] !== $defId) { $others++; }
-}
-if ($others === 0) {
-	check('preRemove refuse le dernier tableau', throwsSomething(function () use ($eqLast) {
-		$eqLast->preRemove();
-	}));
-	check('le dernier tableau est toujours là', is_object(eqLogic::byId($eqLast->getId())));
-} else {
-	echo "  ...  plusieurs tableaux : garde-fou preRemove non testé\n";
-}
+/* Le garde-fou preRemove du dernier tableau n'est plus exercé sur le tableau
+   réel : un éventuel contournement l'effacerait. Il reste couvert par le
+   contrôle de deleteBoard ci-dessus sur un tableau de test. */
+echo "  ...  preRemove sur le dernier tableau réel : non exercé (protection de la configuration)\n";
 
 homeboard::useBoard($defId);
 
@@ -557,13 +577,21 @@ try {
 	check('détection en erreur : pas de bandeau trompeur', homeboard::legacyMigrationPending() === false);
 } finally {
 	homeboardState::$legacyProbe = null;
-	config::save('migratedEqLogic', 1, 'homeboard');
+	config::save('migratedEqLogic', $hbInitMarker, 'homeboard');
 }
 
+$hbLegacySafe = false;
 if (!$destructive) {
 	echo "  ...  migration destructive : sautée (--destructive pour l'exécuter)\n";
-} elseif (homeboard::legacyTableExists()) {
-	echo "  ...  table héritée présente : essais de migration REFUSÉS (sauvegarde réelle ?)\n";
+} else {
+	$hbLegacySafe = !homeboard::legacyTableExists() && !legacyBackupExists()
+		&& homeboard::bySlug('zz-reprise-a') === null
+		&& homeboard::bySlug('zz-reprise-b') === null;
+}
+if (!$destructive) {
+	/* déjà signalé */
+} elseif (!$hbLegacySafe) {
+	echo "  ...  table héritée ou slug de test déjà présent : essais de migration REFUSÉS (sauvegarde réelle ?)\n";
 } else {
 	/* [15b] Erreur SQL sur la LECTURE de l'ancienne table (colonne manquante). */
 	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
@@ -585,7 +613,7 @@ if (!$destructive) {
 		check('lecture en erreur : table intacte', homeboard::legacyTableExists() === true);
 	} finally {
 		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
-		config::save('migratedEqLogic', 1, 'homeboard');
+		config::save('migratedEqLogic', $hbInitMarker, 'homeboard');
 	}
 
 	/* [15c] Reprise après interruption : deux tableaux migrés, puis nouvelle
@@ -603,17 +631,27 @@ if (!$destructive) {
 		PRIMARY KEY (`id`)
 	) ENGINE=InnoDB';
 	$legacyRows = "INSERT INTO `homeboard_board` (`name`,`slug`,`pos`) VALUES ('ZZ reprise A','zz-reprise-a',0),('ZZ reprise B','zz-reprise-b',1)";
+	$hbCreated = array();
 	try {
 		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
 		DB::getConnection()->exec($legacyDdl);
 		DB::getConnection()->exec($legacyRows);
 		config::save('migratedEqLogic', 0, 'homeboard');
+		$beforeIds = array();
+		foreach (homeboard::boards() as $b) { $beforeIds[] = (int) $b['id']; }
 		homeboard::migrateBoardsToEqLogic();
 		check('migration : 2 tableaux convertis', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
 		check('migration : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
 		check('migration : ancienne table renommée', homeboard::legacyTableExists() === false);
+		foreach (homeboard::boards() as $b) {
+			if (!in_array((int) $b['id'], $beforeIds, true)) { $hbCreated[(string) $b['slug']] = (int) $b['id']; }
+		}
 
-		/* Nouvelle tentative sans renommage final (interruption simulée). */
+		/* Reprise : le marqueur durable simule une exécution interrompue après
+		   le déplacement des tuiles et avant le renommage — les déplacements ne
+		   doivent pas être rejoués. */
+		$repriseMap = array(1 => (int) $hbCreated['zz-reprise-a'], 2 => (int) $hbCreated['zz-reprise-b']);
+		homeboard::stateSetForTests('migrationTilesDone', json_encode($repriseMap));
 		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
 		DB::getConnection()->exec($legacyDdl);
 		DB::getConnection()->exec($legacyRows);
@@ -622,19 +660,25 @@ if (!$destructive) {
 		check('reprise : aucun doublon', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
 		check('reprise : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
 	} finally {
-		foreach (array('zz-reprise-a', 'zz-reprise-b') as $slug) {
-			$b = homeboard::board($slug);
-			if (is_array($b) && $b['slug'] === $slug) {
-				homeboard::deleteBoard((int) $b['id']);
+		/* Ne supprimer que les tableaux créés par ce bloc (identifiants mémorisés). */
+		foreach ($hbCreated as $newId) {
+			$eqR = eqLogic::byId((int) $newId);
+			if (is_object($eqR)) {
+				DB::Prepare('DELETE FROM homeboard_tile WHERE eq_id = ?', array((int) $newId));
+				$eqR->remove();
 			}
 		}
 		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
 		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
-		config::save('migratedEqLogic', 1, 'homeboard');
+		homeboard::stateSetForTests('migrationTilesDone', '');
+		config::save('migratedEqLogic', $hbInitMarker, 'homeboard');
 	}
 }
 if ($destructive) { check('table de test supprimée', homeboard::legacyTableExists() === false); }
 check('installation revenue à l état normal', count(homeboard::boards()) === $hbInitBoards, (string) count(homeboard::boards()));
+
+homeboardState::$execSpy = null;
+check('aucune commande domotique exécutée par les tests', count($GLOBALS['hbExecCalls']) === 0, json_encode($GLOBALS['hbExecCalls']));
 
 echo "\n$passed test(s) passé(s), $failed échec(s)\n";
 exit($failed === 0 ? 0 : 1);

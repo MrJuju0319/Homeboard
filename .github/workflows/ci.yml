@@ -28,8 +28,11 @@ jobs:
 
       - name: Syntaxe JavaScript
         run: |
-          node --check desktop/js/homeboard.js
-          node --check pwa/sw.js
+          fail=0
+          for f in desktop/js/*.js pwa/*.js; do
+            node --check "$f" || { echo "ERREUR $f"; fail=1; }
+          done
+          exit $fail
 
       - name: info.json valide
         run: |

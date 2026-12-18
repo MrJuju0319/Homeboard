@@ -11,8 +11,9 @@
  *
  *   php tools/scan-secrets.php        # depuis la racine du plugin
  *
- * Sortie 0 si tout est propre, 1 si un motif est trouvé (les lignes sont
- * affichées avec leur numéro).
+ * Sortie 0 si tout est propre, 1 si un motif est trouvé : seuls le fichier,
+ * le numéro de ligne et la catégorie sont affichés — jamais la ligne elle-même,
+ * pour ne pas recopier le secret dans un journal de CI.
  */
 
 $root = dirname(__DIR__);

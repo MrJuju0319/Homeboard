@@ -3,7 +3,7 @@
    donnée d'équipement n'est mise en cache.
    CacheStorage étant partagé par toute l'origine, on ne touche qu'aux caches
    nommés « homeboard-* » : jamais ceux de Jeedom ni d'une autre application. */
-var CACHE = 'homeboard-shell-v6';
+var CACHE = 'homeboard-shell-v7';
 var PREFIX = 'homeboard-';
 
 /* Seules des ressources statiques sont précachées. Le shell PHP n'est jamais
@@ -18,6 +18,14 @@ var ASSETS = [
    d'un autre type que celui attendu ne doit JAMAIS entrer dans le cache.
    La promesse est retournée : l'appelant la passe à waitUntil(), sinon le
    service worker peut être arrêté avant que l'écriture soit terminée. */
+/* Identité logique d'une ressource : le paramètre « file » de getResource.php
+   distingue le CSS du JS, qui partagent le même chemin. Sans lui, enregistrer
+   le JS supprimait le CSS (et inversement) comme « ancienne version ». */
+function logicalKey(u) {
+	var url = new URL(u);
+	return url.pathname + '|' + (url.searchParams.get('file') || '');
+}
+
 function putSafe(req, res, wantType) {
 	if (!res || !res.ok || res.redirected || res.type === 'opaqueredirect') {
 		return Promise.resolve(false);
@@ -31,23 +39,25 @@ function putSafe(req, res, wantType) {
 		}
 	}
 	var copy = res.clone();
+	var logical = logicalKey(req.url);
 	return caches.open(CACHE)
-		.then(function (c) { return c.put(req, copy); })
-		.then(function () {
-			/* Ressources versionnées (?v=filemtime) : une seule version par
-			   fichier est conservée, les anciennes sont retirées. */
-			if (wantType && wantType !== 'text/html') {
+		.then(function (c) {
+			return c.put(req, copy).then(function () {
+				/* Ressources versionnées (?v=filemtime) : une seule version par
+				   fichier logique est conservée, les anciennes sont retirées.
+				   L'objet Cache reste dans la portée du callback. */
+				if (!wantType || wantType === 'text/html') {
+					return null;
+				}
 				return c.keys().then(function (keys) {
 					return Promise.all(keys.map(function (k) {
-						var ku = new URL(k.url);
-						if (ku.pathname === new URL(req.url).pathname && k.url !== req.url) {
+						if (k.url !== req.url && logicalKey(k.url) === logical) {
 							return c.delete(k);
 						}
 						return null;
 					}));
 				});
-			}
-			return null;
+			});
 		})
 		.then(function () { return true; })
 		.catch(function () { return false; });

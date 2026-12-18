@@ -37,6 +37,19 @@ class homeboard extends eqLogic {
 	 *  Base de données
 	 * ============================================================ */
 
+	/* Exécution DDL sans retour silencieux : le cœur de Jeedom laisse PDO en
+	   mode silencieux hors débogage, un `exec()` raté renvoie simplement false.
+	   On lève donc systématiquement, sinon une migration incomplète peut passer
+	   pour terminée. */
+	private static function sqlExec($_query) {
+		$ret = DB::getConnection()->exec($_query);
+		if ($ret === false) {
+			$err = DB::getConnection()->errorInfo();
+			throw new Exception('Erreur SQL Homeboard : ' . (isset($err[2]) ? $err[2] : 'échec inconnu'));
+		}
+		return $ret;
+	}
+
 	public static function createTables() {
 		$sql = array(
 			"CREATE TABLE IF NOT EXISTS `homeboard_room` (
@@ -65,11 +78,35 @@ class homeboard extends eqLogic {
 				KEY `cmd_id` (`cmd_id`),
 				KEY `scenario_id` (`scenario_id`)
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+			/* Petit magasin clé/valeur interne : sert de marqueur atomique à
+			   la migration (écrit dans la même transaction que les tuiles). */
+			"CREATE TABLE IF NOT EXISTS `homeboard_state` (
+				`k` varchar(64) NOT NULL,
+				`v` text NOT NULL,
+				PRIMARY KEY (`k`)
+			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
 		);
 		foreach ($sql as $query) {
-			DB::getConnection()->exec($query);
+			self::sqlExec($query);
 		}
 		self::ensureSchema();
+	}
+
+	/* Marqueur clé/valeur de homeboard_state (lecture vide si absent). */
+	private static function stateGet($_key) {
+		$row = DB::Prepare('SELECT v FROM homeboard_state WHERE k = ?', array((string) $_key), DB::FETCH_TYPE_ROW);
+		return is_array($row) ? (string) $row['v'] : null;
+	}
+
+	/* Réservé aux tests : pose un marqueur interne sans passer par une
+	   migration réelle (simulation de reprise). */
+	public static function stateSetForTests($_key, $_value) {
+		self::stateSet($_key, $_value);
+	}
+
+	private static function stateSet($_key, $_value) {
+		DB::Prepare('INSERT INTO homeboard_state (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)',
+			array((string) $_key, (string) $_value));
 	}
 
 	/* Migration des installations antérieures à 0.5.1 : les tableaux étaient
@@ -87,19 +124,42 @@ class homeboard extends eqLogic {
 			}
 		}
 		if (!isset($have['scenario_id'])) {
-			DB::getConnection()->exec('ALTER TABLE `homeboard_tile` ADD COLUMN `scenario_id` int(11) NOT NULL DEFAULT 0 AFTER `cmd_id`');
-			DB::getConnection()->exec('ALTER TABLE `homeboard_tile` ADD KEY `scenario_id` (`scenario_id`)');
+			self::sqlExec('ALTER TABLE `homeboard_tile` ADD COLUMN `scenario_id` int(11) NOT NULL DEFAULT 0 AFTER `cmd_id`');
 		}
 		/* board_id (0.5.0) → eq_id (0.5.1). */
 		if (!isset($have['eq_id'])) {
 			if (isset($have['board_id'])) {
-				DB::getConnection()->exec('ALTER TABLE `homeboard_tile` CHANGE `board_id` `eq_id` int(11) NOT NULL DEFAULT 0');
-				DB::getConnection()->exec('ALTER TABLE `homeboard_tile` DROP INDEX `board_id`, ADD KEY `eq_id` (`eq_id`)');
-			} else {
-				DB::getConnection()->exec('ALTER TABLE `homeboard_tile` ADD COLUMN `eq_id` int(11) NOT NULL DEFAULT 0 AFTER `id`');
-				DB::getConnection()->exec('ALTER TABLE `homeboard_tile` ADD KEY `eq_id` (`eq_id`)');
+				self::sqlExec('ALTER TABLE `homeboard_tile` CHANGE `board_id` `eq_id` int(11) NOT NULL DEFAULT 0');
 			}
 		}
+		/* Index contrôlés séparément des colonnes : un ajout de colonne réussi
+		   suivi d'un ajout d'index raté aurait laissé un schéma sans index pour
+		   toujours, puisque la colonne, elle, existe désormais. */
+		$idxRows = DB::Prepare('SHOW INDEX FROM homeboard_tile', array(), DB::FETCH_TYPE_ALL);
+		if (!is_array($idxRows)) {
+			throw new Exception('Homeboard : lecture des index de homeboard_tile impossible');
+		}
+		$idx = array();
+		foreach ($idxRows as $r) {
+			if (isset($r['Key_name'])) {
+				$idx[$r['Key_name']] = true;
+			}
+		}
+		if (!isset($idx['scenario_id'])) {
+			self::sqlExec('ALTER TABLE `homeboard_tile` ADD KEY `scenario_id` (`scenario_id`)');
+		}
+		if (!isset($idx['eq_id'])) {
+			self::sqlExec('ALTER TABLE `homeboard_tile` ADD KEY `eq_id` (`eq_id`)');
+		}
+		/* Postconditions : la table des tuiles doit vraiment porter eq_id et
+		   scenario_id avant que la migration des tableaux ne soit déclarée. */
+		$check = DB::Prepare('SHOW COLUMNS FROM homeboard_tile WHERE Field IN (\'eq_id\', \'scenario_id\')', array(), DB::FETCH_TYPE_ALL);
+		if (!is_array($check) || count($check) < 2) {
+			throw new Exception('Homeboard : schéma de homeboard_tile incomplet');
+		}
+		/* Marqueur durable de migration (créé ici aussi pour les mises à jour
+		   déjà installées dont la table n'existait pas encore). */
+		self::sqlExec('CREATE TABLE IF NOT EXISTS `homeboard_state` (`k` varchar(64) NOT NULL, `v` text NOT NULL, PRIMARY KEY (`k`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 		try {
 			self::migrateBoardsToEqLogic();
 		} catch (Throwable $e) {
@@ -171,64 +231,80 @@ class homeboard extends eqLogic {
 			return;
 		}
 
+		/* Reprise : une exécution précédente a pu déplacer les tuiles puis
+		   s'interrompre avant le renommage. Le marqueur durable (écrit dans la
+		   même transaction que les déplacements) dit que c'est déjà fait ;
+		   rejouer les déplacements fusionnerait les tableaux. */
+		$done = self::stateGet('migrationTilesDone');
 		$rows = DB::Prepare('SELECT * FROM homeboard_board ORDER BY pos, id', array(), DB::FETCH_TYPE_ALL);
 		if (!is_array($rows)) {
-			return;
-		}
-		if (!count($rows)) {
-			DB::getConnection()->exec('RENAME TABLE `homeboard_board` TO `homeboard_board_old`');
-			config::save('migratedEqLogic', 1, self::PLUGIN_ID);
-			return;
-		}
-
-		$existing = array();
-		foreach (self::boards() as $b) {
-			$existing[(string) $b['slug']] = (int) $b['id'];
+			throw new Exception('Homeboard : lecture de homeboard_board impossible');
 		}
 
 		$map = array();
-		foreach ($rows as $row) {
-			$slug = (string) $row['slug'];
-			if ($slug !== '' && isset($existing[$slug])) {
-				$map[(int) $row['id']] = $existing[$slug];
-				continue;
+		if ($done !== null && $done !== '') {
+			$decoded = json_decode($done, true);
+			if (is_array($decoded)) {
+				foreach ($decoded as $k => $v) {
+					$map[(int) $k] = (int) $v;
+				}
 			}
-			$eq = new self();
-			$eq->setName(mb_substr((string) $row['name'], 0, self::LABEL_MAX));
-			$eq->setEqType_name(self::PLUGIN_ID);
-			$eq->setIsEnable(1);
-			$eq->setIsVisible(isset($row['isVisible']) ? (int) $row['isVisible'] : 1);
-			self::setConfigurationArray($eq, array(
-				'slug' => $slug,
-				'wallMode' => isset($row['wallMode']) ? (int) $row['wallMode'] : 0,
-				'wallDelay' => isset($row['wallDelay']) ? (int) $row['wallDelay'] : 2,
-				'wallOled' => isset($row['wallOled']) ? (int) $row['wallOled'] : 0,
-				'wallWidgets' => isset($row['wallWidgets']) ? (string) $row['wallWidgets'] : '[]',
-			));
-			$eq->save();
-			$map[(int) $row['id']] = (int) $eq->getId();
+		} elseif (count($rows)) {
+			$existing = array();
+			foreach (self::boards() as $b) {
+				$existing[(string) $b['slug']] = (int) $b['id'];
+			}
+			foreach ($rows as $row) {
+				$slug = (string) $row['slug'];
+				if ($slug !== '' && isset($existing[$slug])) {
+					$map[(int) $row['id']] = $existing[$slug];
+					continue;
+				}
+				$eq = new self();
+				$eq->setName(mb_substr((string) $row['name'], 0, self::LABEL_MAX));
+				$eq->setEqType_name(self::PLUGIN_ID);
+				$eq->setIsEnable(1);
+				$eq->setIsVisible(isset($row['isVisible']) ? (int) $row['isVisible'] : 1);
+				self::setConfigurationArray($eq, array(
+					'slug' => $slug,
+					'wallMode' => isset($row['wallMode']) ? (int) $row['wallMode'] : 0,
+					'wallDelay' => isset($row['wallDelay']) ? (int) $row['wallDelay'] : 2,
+					'wallOled' => isset($row['wallOled']) ? (int) $row['wallOled'] : 0,
+					'wallWidgets' => isset($row['wallWidgets']) ? (string) $row['wallWidgets'] : '[]',
+				));
+				$eq->save();
+				if (!(int) $eq->getId()) {
+					throw new Exception('Homeboard : création de l\'équipement de migration impossible');
+				}
+				$map[(int) $row['id']] = (int) $eq->getId();
+				$existing[$slug] = (int) $eq->getId();
+			}
 		}
-		/* Réaffectation sans collision : passer par un identifiant temporaire
-		   négatif. Deux mises à jour directes (1→2 puis 2→3) fusionneraient les
-		   tuiles des deux tableaux, la première ligne étant reprise par la
-		   seconde. Les identifiants d'équipement sont strictement positifs, le
-		   temporaire négatif ne peut donc rencontrer personne. */
+
 		$moves = array();
 		foreach ($map as $oldId => $newId) {
 			if ((int) $oldId !== (int) $newId) {
 				$moves[(int) $oldId] = (int) $newId;
 			}
 		}
-		if (count($moves)) {
+		if (count($moves) && $done === null) {
+			/* Un seul UPDATE (CASE) : atomique, et le marqueur est écrit dans la
+			   même transaction que le déplacement. Une reprise ne rejoue donc
+			   jamais un déplacement déjà validé. */
+			$cases = '';
+			$ids = array();
+			foreach ($moves as $oldId => $newId) {
+				$cases .= ' WHEN ' . $oldId . ' THEN ' . $newId;
+				$ids[] = $oldId;
+			}
 			$pdo = DB::getConnection();
 			$pdo->beginTransaction();
 			try {
-				foreach (array_keys($moves) as $oldId) {
-					DB::Prepare('UPDATE homeboard_tile SET eq_id = ? WHERE eq_id = ?', array(-$oldId, $oldId));
+				$stmt = $pdo->prepare('UPDATE homeboard_tile SET eq_id = CASE eq_id' . $cases . ' END WHERE eq_id IN (' . implode(',', $ids) . ')');
+				if ($stmt === false || $stmt->execute() === false) {
+					throw new Exception('Homeboard : déplacement des tuiles impossible');
 				}
-				foreach ($moves as $oldId => $newId) {
-					DB::Prepare('UPDATE homeboard_tile SET eq_id = ? WHERE eq_id = ?', array($newId, -$oldId));
-				}
+				self::stateSet('migrationTilesDone', json_encode($moves));
 				$pdo->commit();
 			} catch (Throwable $e) {
 				$pdo->rollBack();
@@ -236,7 +312,11 @@ class homeboard extends eqLogic {
 			}
 		}
 		/* Renommage en dernier : la table reste la sauvegarde de la migration. */
-		DB::getConnection()->exec('RENAME TABLE `homeboard_board` TO `homeboard_board_old`');
+		self::sqlExec('RENAME TABLE `homeboard_board` TO `homeboard_board_old`');
+		if (self::legacyTableExists()) {
+			throw new Exception('Homeboard : l\'ancienne table n\'a pas été renommée');
+		}
+		self::stateSet('migrationTilesDone', '');
 		config::save('migratedEqLogic', 1, self::PLUGIN_ID);
 		log::add(self::PLUGIN_ID, 'info', 'Migration : ' . count($map) . ' tableau(x) converti(s) en équipement(s) homeboard');
 	}
@@ -265,10 +345,10 @@ class homeboard extends eqLogic {
 
 	/* Suppression des données à la désinstallation du plugin. */
 	public static function dropTables() {
-		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_tile`');
-		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_room`');
-		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
-		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
+		self::sqlExec('DROP TABLE IF EXISTS `homeboard_tile`');
+		self::sqlExec('DROP TABLE IF EXISTS `homeboard_room`');
+		self::sqlExec('DROP TABLE IF EXISTS `homeboard_board`');
+		self::sqlExec('DROP TABLE IF EXISTS `homeboard_board_old`');
 	}
 
 	/* ============================================================
@@ -372,31 +452,46 @@ class homeboard extends eqLogic {
 	private static function assertBoardReadable($_where) {
 		$eq = self::boardEq();
 		if (!is_object($eq)) {
-			return;
+			throw new homeboardException('Tableau de bord introuvable (' . $_where . ')');
 		}
 		if (!$eq->hasRight('r')) {
-			throw new Exception('Accès non autorisé à ce tableau de bord (' . $_where . ')');
+			throw new homeboardException('Accès non autorisé à ce tableau de bord (' . $_where . ')');
 		}
 		/* Tableau désactivé dans Jeedom : plus de lecture, plus d'exécution.
 		   L'administration garde son propre chemin et peut toujours le modifier. */
 		if ((int) $eq->getIsEnable() !== 1) {
-			throw new Exception('Ce tableau de bord est désactivé dans Jeedom');
+			throw new homeboardException('Ce tableau de bord est désactivé dans Jeedom');
 		}
 	}
 
 	/* Une référence fournie (identifiant ou slug) désigne-t-elle un tableau
 	   existant ? Sert aux écritures : une référence inconnue ne doit jamais
 	   retomber silencieusement sur le tableau par défaut. */
-	public static function boardExists($_ref) {
+	/* Résolution stricte, partagée par la lecture et les écritures : un
+	   identifiant d'équipement est un entier positif sans décimale ni
+	   signe, sinon c'est un slug exact. Renvoie le tableau ou null. */
+	private static function resolveBoard($_ref) {
 		if ($_ref === null || $_ref === '') {
-			return false;
+			return null;
 		}
-		foreach (self::boards() as $b) {
-			if (is_numeric($_ref) ? ((int) $b['id'] === (int) $_ref) : ($b['slug'] === (string) $_ref)) {
-				return true;
+		$ref = (string) $_ref;
+		if (preg_match('/^[0-9]+$/', $ref) && (int) $ref > 0) {
+			foreach (self::boards() as $b) {
+				if ((int) $b['id'] === (int) $ref) {
+					return $b;
+				}
 			}
 		}
-		return false;
+		foreach (self::boards() as $b) {
+			if ((string) $b['slug'] === $ref) {
+				return $b;
+			}
+		}
+		return null;
+	}
+
+	public static function boardExists($_ref) {
+		return self::resolveBoard($_ref) !== null;
 	}
 
 	/* Résout un tableau par identifiant d'équipement ou par slug. Sans
@@ -406,21 +501,13 @@ class homeboard extends eqLogic {
 	public static function board($_ref = null) {
 		$ref = ($_ref === null || $_ref === '') ? self::currentBoardRef() : $_ref;
 		if ($ref !== null && $ref !== '') {
-			/* Entier positif : identifiant d'équipement. Le slug est essayé
-			   ensuite : un ancien slug numérique reste ainsi résolvable. */
-			if (preg_match('/^[0-9]+$/', (string) $ref) && (int) $ref > 0) {
-				foreach (self::boards() as $b) {
-					if ($b['id'] === (int) $ref) {
-						return $b;
-					}
-				}
-			}
-			foreach (self::boards() as $b) {
-				if ($b['slug'] === (string) $ref) {
-					return $b;
-				}
+			$b = self::resolveBoard($ref);
+			if (is_array($b)) {
+				return $b;
 			}
 		}
+		/* Repli assumé pour la lecture seulement (lien périmé) ; les écritures
+		   passent par boardExists() et refusent une référence inconnue. */
 		return self::defaultBoard();
 	}
 
@@ -501,6 +588,7 @@ class homeboard extends eqLogic {
 	   poser un tableau entier. */
 	private static function forgetBoards() {
 		homeboardState::$boardsCache = null;
+		homeboardState::$actionsCache = array();
 	}
 
 	/* Les listes de tuiles accessibles et de commandes autorisées sont des
@@ -509,6 +597,14 @@ class homeboard extends eqLogic {
 	private static function forgetCaches() {
 		homeboardState::$tilesCache = array();
 		homeboardState::$actionsCache = array();
+	}
+
+	/* Clé de cache liée au tableau ET au profil : un changement de profil
+	   dans la même requête ne réutilise pas des autorisations calculées pour
+	   un autre utilisateur. */
+	private static function actionsCacheKey($_boardId) {
+		$u = class_exists('user') && isset($_SESSION['user_id']) ? (string) $_SESSION['user_id'] : 'anon';
+		return (int) $_boardId . '|' . $u;
 	}
 
 	/* Duplication Jeedom (bouton « Dupliquer ») : le clone garde la
@@ -546,7 +642,7 @@ class homeboard extends eqLogic {
 	public static function createBoard($_data) {
 		$name = trim((string) (isset($_data['name']) ? $_data['name'] : ''));
 		if ($name === '') {
-			throw new Exception('Le nom du tableau est obligatoire');
+			throw new homeboardException('Le nom du tableau est obligatoire');
 		}
 		$eq = new self();
 		$eq->setName(mb_substr($name, 0, self::LABEL_MAX));
@@ -570,11 +666,11 @@ class homeboard extends eqLogic {
 		$id = (int) $_id;
 		$all = self::boards();
 		if (count($all) <= 1) {
-			throw new Exception('Impossible de supprimer le dernier tableau de bord');
+			throw new homeboardException('Impossible de supprimer le dernier tableau de bord');
 		}
 		$eq = eqLogic::byId($id);
 		if (!is_object($eq) || $eq->getEqType_name() !== self::PLUGIN_ID) {
-			throw new Exception('Tableau introuvable');
+			throw new homeboardException('Tableau introuvable');
 		}
 		$eq->remove();
 		return true;
@@ -629,7 +725,7 @@ class homeboard extends eqLogic {
 			}
 		}
 		if ($others === 0) {
-			throw new Exception('Impossible de supprimer le dernier tableau de bord');
+			throw new homeboardException('Impossible de supprimer le dernier tableau de bord');
 		}
 		DB::Prepare('DELETE FROM homeboard_tile WHERE eq_id = ?', array((int) $this->getId()));
 		return true;
@@ -737,7 +833,7 @@ class homeboard extends eqLogic {
 	public static function iconList() {
 		return array('home', 'sofa', 'bed', 'kitchen', 'bath', 'garage', 'garden', 'light',
 			'lamp', 'plug', 'thermometer', 'shutter', 'camera', 'sensor', 'power', 'water',
-			'tv', 'office', 'child', 'stairs', 'pool', 'scene', 'fan', 'car');
+			'tv', 'office', 'child', 'stairs', 'pool', 'scene', 'play', 'fan', 'car');
 	}
 
 	/* ============================================================
@@ -754,7 +850,7 @@ class homeboard extends eqLogic {
 		$id = isset($_data['id']) ? (int) $_data['id'] : 0;
 		$name = isset($_data['name']) ? trim((string) $_data['name']) : '';
 		if ($name === '') {
-			throw new Exception('Le nom de la pièce est obligatoire');
+			throw new homeboardException('Le nom de la pièce est obligatoire');
 		}
 		$name = mb_substr($name, 0, self::LABEL_MAX);
 		$icon = isset($_data['icon']) ? trim((string) $_data['icon']) : '';
@@ -780,18 +876,21 @@ class homeboard extends eqLogic {
 
 	public static function deleteRoom($_id) {
 		$id = (int) $_id;
-		$used = DB::Prepare('SELECT COUNT(*) AS n FROM homeboard_tile WHERE room_id = ?', array($id), DB::FETCH_TYPE_ROW);
-		if (is_array($used) && (int) $used['n'] > 0) {
-			throw new Exception('Cette pièce contient ' . (int) $used['n'] . ' tuile(s) : déplace-les ou supprime-les d\'abord');
-		}
-		/* Suppression et détachement dans la même transaction : sans elle, un
-		   échec du second UPDATE laissait la pièce supprimée et des tuiles
-		   pointées vers une pièce inexistante — donc invisibles. */
+		/* Comptage, verrou et suppression dans la même transaction : une
+		   création de tuile concurrente ne peut pas glisser entre le contrôle
+		   et la suppression. */
 		$db = DB::getConnection();
 		$db->beginTransaction();
 		try {
-			DB::Prepare('DELETE FROM homeboard_room WHERE id = ?', array($id));
-			DB::Prepare('UPDATE homeboard_tile SET room_id = 0 WHERE room_id = ?', array($id));
+			$lock = DB::Prepare('SELECT id FROM homeboard_room WHERE id = ? FOR UPDATE', array($id), DB::FETCH_TYPE_ROW);
+			if (is_array($lock)) {
+				$used = DB::Prepare('SELECT COUNT(*) AS n FROM homeboard_tile WHERE room_id = ? FOR UPDATE', array($id), DB::FETCH_TYPE_ROW);
+				if (is_array($used) && (int) $used['n'] > 0) {
+					throw new homeboardException('Cette pièce contient ' . (int) $used['n'] . ' tuile(s) : déplace-les ou supprime-les d\'abord');
+				}
+				DB::Prepare('DELETE FROM homeboard_room WHERE id = ?', array($id));
+				DB::Prepare('UPDATE homeboard_tile SET room_id = 0 WHERE room_id = ?', array($id));
+			}
 			$db->commit();
 		} catch (Throwable $e) {
 			$db->rollBack();
@@ -815,6 +914,9 @@ class homeboard extends eqLogic {
 
 	public static function saveTile($_data) {
 		$id = isset($_data['id']) ? (int) $_data['id'] : 0;
+		if ($id < 0) {
+			throw new homeboardException('Identifiant de tuile invalide');
+		}
 		$kind = self::validKind(isset($_data['kind']) ? $_data['kind'] : 'auto');
 		$cmdId = isset($_data['cmd_id']) ? (int) $_data['cmd_id'] : 0;
 		$scenarioId = isset($_data['scenario_id']) ? (int) $_data['scenario_id'] : 0;
@@ -824,20 +926,20 @@ class homeboard extends eqLogic {
 		if ($kind === 'scene') {
 			$sc = scenario::byId($scenarioId);
 			if (!is_object($sc)) {
-				throw new Exception('Scénario Jeedom introuvable (id ' . $scenarioId . ')');
+				throw new homeboardException('Scénario Jeedom introuvable (id ' . $scenarioId . ')');
 			}
 			if ((int) $sc->getIsActive() !== 1) {
-				throw new Exception('Ce scénario est désactivé dans Jeedom');
+				throw new homeboardException('Ce scénario est désactivé dans Jeedom');
 			}
 			if (method_exists($sc, 'hasRight') && !$sc->hasRight('x')) {
-				throw new Exception('Droits insuffisants sur ce scénario');
+				throw new homeboardException('Droits insuffisants sur ce scénario');
 			}
 			$cmdId = 0;
 		} else {
 			$scenarioId = 0;
 			$cmd = cmd::byId($cmdId);
 			if (!is_object($cmd)) {
-				throw new Exception('Commande Jeedom introuvable (id ' . $cmdId . ')');
+				throw new homeboardException('Commande Jeedom introuvable (id ' . $cmdId . ')');
 			}
 			$eq = $cmd->getEqLogic();
 			/* Tuile d'affichage = commande d'information ; tuile bouton = action
@@ -845,10 +947,16 @@ class homeboard extends eqLogic {
 			   chaque affichage (buildTile → stateOf → execCmd). */
 			if ($kind === 'button') {
 				if ($cmd->getType() !== 'action') {
-					throw new Exception('Une tuile bouton doit pointer sur une commande d\'action');
+					throw new homeboardException('Une tuile bouton doit pointer sur une commande d\'action');
+				}
+				/* Un bouton envoie une valeur vide : une commande qui exige une
+				   valeur (curseur, couleur, liste, message) ne peut pas être un
+				   bouton, elle échouerait à chaque appui. */
+				if (in_array($cmd->getSubType(), array('slider', 'color', 'select', 'message'), true)) {
+					throw new homeboardException('Cette commande attend une valeur : ajoute-la comme tuile réglable, pas comme bouton');
 				}
 			} elseif ($cmd->getType() !== 'info') {
-				throw new Exception('La commande pilote doit être une commande d\'information');
+				throw new homeboardException('La commande pilote doit être une commande d\'information');
 			}
 		}
 		$label = isset($_data['label']) ? trim((string) $_data['label']) : '';
@@ -869,24 +977,41 @@ class homeboard extends eqLogic {
 		$size = isset($_data['size']) && in_array($_data['size'], array('normal', 'wide', 'tall'), true) ? $_data['size'] : 'normal';
 		$fav = isset($_data['isFavorite']) ? (int) ((bool) $_data['isFavorite']) : 0;
 		$roomId = isset($_data['room_id']) ? (int) $_data['room_id'] : 0;
-		if ($roomId > 0 && !self::roomExists($roomId)) {
-			$roomId = 0;
-		}
-		/* Une tuile sans pièce n'apparaît sur aucun tableau (accessibleTiles
-		   filtre sur room_id) : pour un nouvel ajout, la pièce est exigée. */
-		if ($id === 0 && $roomId <= 0) {
-			throw new Exception('Choisis une pièce pour cette tuile');
+		/* Une pièce inconnue n'est jamais remplacée par 0 en silence : la tuile
+		   deviendrait invisible alors que la sauvegarde est acceptée. */
+		if ($roomId <= 0 || !self::roomExists($roomId)) {
+			throw new homeboardException('Choisis une pièce valide pour cette tuile');
 		}
 		$pos = isset($_data['pos']) ? (int) $_data['pos'] : 0;
 		if ($id > 0) {
 			/* Une tuile d'un autre tableau ne se modifie pas depuis celui-ci. */
 			self::assertTileInBoard($id);
-			DB::Prepare('UPDATE homeboard_tile SET room_id = ?, cmd_id = ?, scenario_id = ?, label = ?, kind = ?, icon = ?, size = ?, isFavorite = ?, pos = ? WHERE id = ?',
-				array($roomId, $cmdId, $scenarioId, $label, $kind, $icon, $size, $fav, $pos, $id));
-		} else {
-			DB::Prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-				array(self::boardId(), $roomId, $cmdId, $scenarioId, $label, $kind, $icon, $size, $fav, $pos));
-			$id = (int) DB::getLastInsertId();
+		}
+		/* Création/modification et contrôle de la pièce dans une même
+		   transaction, pièce verrouillée : une suppression concurrente de la
+		   pièce ne peut pas laisser une tuile orpheline. */
+		$db = DB::getConnection();
+		/* Peut être appelée depuis saveTilesBulk(), qui tient déjà la
+		   transaction : on n'imbrique pas de transaction (PDO refuserait). */
+		$own = !$db->inTransaction();
+		if ($own) { $db->beginTransaction(); }
+		try {
+			$lock = DB::Prepare('SELECT id FROM homeboard_room WHERE id = ? FOR UPDATE', array($roomId), DB::FETCH_TYPE_ROW);
+			if (!is_array($lock)) {
+				throw new homeboardException('Choisis une pièce valide pour cette tuile');
+			}
+			if ($id > 0) {
+				DB::Prepare('UPDATE homeboard_tile SET room_id = ?, cmd_id = ?, scenario_id = ?, label = ?, kind = ?, icon = ?, size = ?, isFavorite = ?, pos = ? WHERE id = ?',
+					array($roomId, $cmdId, $scenarioId, $label, $kind, $icon, $size, $fav, $pos, $id));
+			} else {
+				DB::Prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+					array(self::boardId(), $roomId, $cmdId, $scenarioId, $label, $kind, $icon, $size, $fav, $pos));
+				$id = (int) DB::getLastInsertId();
+			}
+			if ($own) { $db->commit(); }
+		} catch (Throwable $e) {
+			if ($own) { $db->rollBack(); }
+			throw $e;
 		}
 		self::forgetCaches();
 		return $id;
@@ -899,10 +1024,10 @@ class homeboard extends eqLogic {
 		$id = (int) $_id;
 		$row = DB::Prepare('SELECT eq_id FROM homeboard_tile WHERE id = ?', array($id), DB::FETCH_TYPE_ROW);
 		if (!is_array($row)) {
-			throw new Exception('Tuile ' . $id . ' introuvable');
+			throw new homeboardException('Tuile ' . $id . ' introuvable');
 		}
 		if ((int) $row['eq_id'] !== self::boardId()) {
-			throw new Exception('Tuile ' . $id . ' : ce tableau de bord ne la contient pas');
+			throw new homeboardException('Tuile ' . $id . ' : ce tableau de bord ne la contient pas');
 		}
 		return $row;
 	}
@@ -934,10 +1059,10 @@ class homeboard extends eqLogic {
 	public static function saveTilesBulk($_rows) {
 		$rows = json_decode($_rows, true);
 		if (!is_array($rows)) {
-			throw new Exception('Données invalides');
+			throw new homeboardException('Données invalides');
 		}
 		if (count($rows) > 500) {
-			throw new Exception('Trop de lignes à enregistrer (500 maximum)');
+			throw new homeboardException('Trop de lignes à enregistrer (500 maximum)');
 		}
 		$updated = 0;
 		$errors = array();
@@ -1031,6 +1156,27 @@ class homeboard extends eqLogic {
 		return $caps;
 	}
 
+	/* Bornes effectives d'une commande (configuration réelle ou valeurs par
+	   défaut du type) : la même règle sert au calcul des capacités affichées
+	   et à la validation dans exec(), sinon le serveur acceptait des valeurs
+	   hors de la plage annoncée à l'interface. */
+	private static function cmdRange($_cmd) {
+		$gt = strtoupper((string) $_cmd->getGeneric_type());
+		$defMin = ($gt === 'THERMOSTAT_SET_SETPOINT') ? 5 : 0;
+		$defMax = ($gt === 'THERMOSTAT_SET_SETPOINT') ? 30 : 100;
+		$defStep = ($gt === 'THERMOSTAT_SET_SETPOINT') ? 0.5 : 1;
+		$min = $_cmd->getConfiguration('minValue', '');
+		$max = $_cmd->getConfiguration('maxValue', '');
+		$step = $_cmd->getConfiguration('step', '');
+		$min = is_numeric($min) ? (float) $min : $defMin;
+		$max = is_numeric($max) ? (float) $max : $defMax;
+		$step = (is_numeric($step) && (float) $step > 0) ? (float) $step : $defStep;
+		if ($max <= $min) {
+			$max = $min + $defMax - $defMin;
+		}
+		return array($min, $max, $step);
+	}
+
 	/* Contexte partagé par les capabilities : index des commandes de
 	   l'équipement par type générique, et utilitaires de recherche (type
 	   générique, nom d'action, identifiant, bornes réelles). */
@@ -1043,15 +1189,41 @@ class homeboard extends eqLogic {
 			}
 			$byGt[$gt][] = $c;
 		}
-		$find = function ($gts, $type) use ($byGt) {
+		/* Recherche par type générique. Sur un équipement multicanaux (deux
+		   circuits du même type), plusieurs commandes répondent au même critère :
+		   on retient alors celle dont le nom correspond au canal de la commande
+		   pilote, et en cas d'ambiguïté persistante on ne renvoie rien plutôt
+		   que de piloter potentiellement le mauvais circuit. */
+		$norm = function ($n) {
+			$n = strtolower(trim((string) $n));
+			return str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç', ' ', '-', '_'),
+				array('e', 'e', 'e', 'e', 'a', 'a', 'c', '', '', ''), $n);
+		};
+		$find = function ($gts, $type, $pilotName = null) use ($byGt, $norm) {
+			$cands = array();
 			foreach ((array) $gts as $gt) {
 				if (!isset($byGt[$gt])) {
 					continue;
 				}
 				foreach ($byGt[$gt] as $c) {
 					if ($c->getType() === $type) {
-						return $c;
+						$cands[] = $c;
 					}
+				}
+			}
+			if (count($cands) === 1) {
+				return $cands[0];
+			}
+			if (count($cands) > 1 && $pilotName !== null && trim((string) $pilotName) !== '') {
+				$pn = $norm($pilotName);
+				$exact = array();
+				foreach ($cands as $c) {
+					if ($norm($c->getName()) === $pn) {
+						$exact[] = $c;
+					}
+				}
+				if (count($exact) === 1) {
+					return $exact[0];
 				}
 			}
 			return null;
@@ -1100,21 +1272,22 @@ class homeboard extends eqLogic {
 		$find = $_h['find'];
 		$findByName = $_h['findByName'];
 		$id = $_h['id'];
+		$pn = (string) $_cmd->getName();
 		$rangeOf = $_h['rangeOf'];
-		$caps['state'] = $id($find(array('LIGHT_STATE'), 'info'));
-		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action'));
-		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action'));
-		$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action'));
+		$caps['state'] = $id($find(array('LIGHT_STATE'), 'info', $pn));
+		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action', $pn));
+		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action', $pn));
+		$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action', $pn));
 		if (empty($caps['on'])) {
 			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
 		}
 		if (empty($caps['off'])) {
 			$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
 		}
-		$caps['bri'] = $id($find(array('LIGHT_BRIGHTNESS'), 'info'));
-		$caps['briSet'] = $id($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'));
-		$caps['colorSet'] = $id($find(array('LIGHT_SET_COLOR'), 'action'));
-		$rng = $rangeOf($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'), 0, 100, 1);
+		$caps['bri'] = $id($find(array('LIGHT_BRIGHTNESS'), 'info', $pn));
+		$caps['briSet'] = $id($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action', $pn));
+		$caps['colorSet'] = $id($find(array('LIGHT_SET_COLOR'), 'action', $pn));
+		$rng = $rangeOf($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action', $pn), 0, 100, 1);
 		$caps['briMin'] = $rng[0];
 		$caps['briMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
 		$caps['briStep'] = $rng[2];
@@ -1124,13 +1297,14 @@ class homeboard extends eqLogic {
 	private static function capsThermostat($_h, $_cmd, $_caps) {
 		$caps = $_caps;
 		$find = $_h['find'];
+		$pn = (string) $_cmd->getName();
 		$id = $_h['id'];
 		$rangeOf = $_h['rangeOf'];
-		$caps['state'] = $id($find(array('THERMOSTAT_STATE_NAME'), 'info'));
-		$caps['temp'] = $id($find(array('THERMOSTAT_TEMPERATURE'), 'info'));
-		$caps['setpoint'] = $id($find(array('THERMOSTAT_SETPOINT'), 'info'));
-		$caps['setSetpoint'] = $id($find(array('THERMOSTAT_SET_SETPOINT'), 'action'));
-		$rng = $rangeOf($find(array('THERMOSTAT_SET_SETPOINT'), 'action'), 5, 30, 0.5);
+		$caps['state'] = $id($find(array('THERMOSTAT_STATE_NAME'), 'info', $pn));
+		$caps['temp'] = $id($find(array('THERMOSTAT_TEMPERATURE'), 'info', $pn));
+		$caps['setpoint'] = $id($find(array('THERMOSTAT_SETPOINT'), 'info', $pn));
+		$caps['setSetpoint'] = $id($find(array('THERMOSTAT_SET_SETPOINT'), 'action', $pn));
+		$rng = $rangeOf($find(array('THERMOSTAT_SET_SETPOINT'), 'action', $pn), 5, 30, 0.5);
 		$caps['spMin'] = $rng[0];
 		/* Borne haute ramenée sur la grille du pas : sinon l'interface
 		   annonce une valeur que le curseur ne peut pas atteindre. */
@@ -1155,12 +1329,13 @@ class homeboard extends eqLogic {
 	private static function capsShutter($_h, $_cmd, $_caps) {
 		$caps = $_caps;
 		$find = $_h['find'];
+		$pn = (string) $_cmd->getName();
 		$id = $_h['id'];
-		$caps['state'] = $id($find(array('FLAP_STATE', 'SHUTTER_STATE'), 'info'));
-		$caps['up'] = $id($find(array('FLAP_UP'), 'action'));
-		$caps['down'] = $id($find(array('FLAP_DOWN'), 'action'));
-		$caps['stop'] = $id($find(array('FLAP_STOP'), 'action'));
-		$caps['slider'] = $id($find(array('FLAP_SLIDER'), 'action'));
+		$caps['state'] = $id($find(array('FLAP_STATE', 'SHUTTER_STATE'), 'info', $pn));
+		$caps['up'] = $id($find(array('FLAP_UP'), 'action', $pn));
+		$caps['down'] = $id($find(array('FLAP_DOWN'), 'action', $pn));
+		$caps['stop'] = $id($find(array('FLAP_STOP'), 'action', $pn));
+		$caps['slider'] = $id($find(array('FLAP_SLIDER'), 'action', $pn));
 		return $caps;
 	}
 
@@ -1169,12 +1344,13 @@ class homeboard extends eqLogic {
 		$find = $_h['find'];
 		$findByName = $_h['findByName'];
 		$id = $_h['id'];
+		$pn = (string) $_cmd->getName();
 		/* L'état d'une tuile switch doit être une commande d'information :
 		   assigner l'id d'une commande d'action ferait exécuter l'action à
 		   chaque lecture de valeur (stateOf → execCmd). */
 		$caps['state'] = ($_cmd->getType() === 'info') ? (int) $_cmd->getId() : null;
-		$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action'));
-		$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action'));
+		$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action', $pn));
+		$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action', $pn));
 		if (empty($caps['on'])) {
 			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
 		}
@@ -1522,20 +1698,20 @@ class homeboard extends eqLogic {
 	public static function runScenario($_id) {
 		$id = (int) $_id;
 		if (!self::sceneTiled($id)) {
-			throw new Exception('403 Scénario non autorisé par Homeboard');
+			throw new homeboardException('403 Scénario non autorisé par Homeboard');
 		}
 		$sc = scenario::byId($id);
 		if (!is_object($sc)) {
-			throw new Exception('Scénario introuvable');
+			throw new homeboardException('Scénario introuvable');
 		}
 		if ((int) $sc->getIsActive() !== 1) {
-			throw new Exception('Ce scénario est désactivé dans Jeedom');
+			throw new homeboardException('Ce scénario est désactivé dans Jeedom');
 		}
 		if (method_exists($sc, 'hasRight') && !$sc->hasRight('x')) {
-			throw new Exception('Droits insuffisants sur ce scénario');
+			throw new homeboardException('Droits insuffisants sur ce scénario');
 		}
 		if (config::byKey('enableScenario') != 1) {
-			throw new Exception('Les scénarios sont désactivés dans Jeedom');
+			throw new homeboardException('Les scénarios sont désactivés dans Jeedom');
 		}
 		$launched = $sc->launch();
 		/* La réponse ne contient que l'accusé : le nom et l'état d'un scénario
@@ -1694,7 +1870,7 @@ class homeboard extends eqLogic {
 	public static function getLayout() {
 		$b = self::board();
 		if (is_array($b) && isset($b['isEnable']) && (int) $b['isEnable'] !== 1) {
-			throw new Exception('Ce tableau de bord est désactivé dans Jeedom');
+			throw new homeboardException('Ce tableau de bord est désactivé dans Jeedom');
 		}
 		self::assertBoardReadable('layout');
 		$rooms = self::rooms(false);
@@ -1838,9 +2014,11 @@ class homeboard extends eqLogic {
 	   liste, un compte authentifié pouvait appeler exec() avec l'identifiant
 	   d'une commande d'action quelconque de la maison. */
 	public static function allowedActions($_reload = false) {
+		self::assertBoardReadable('actions');
 		$bid = self::boardId();
-		if (isset(homeboardState::$actionsCache[$bid]) && !$_reload) {
-			return homeboardState::$actionsCache[$bid];
+		$ck = self::actionsCacheKey($bid);
+		if (isset(homeboardState::$actionsCache[$ck]) && !$_reload) {
+			return homeboardState::$actionsCache[$ck];
 		}
 		$keys = array('on', 'off', 'toggle', 'briSet', 'colorSet', 'setSetpoint', 'up', 'down', 'stop', 'slider');
 		$out = array();
@@ -1885,7 +2063,7 @@ class homeboard extends eqLogic {
 				}
 			}
 		}
-		homeboardState::$actionsCache[$bid] = $out;
+		homeboardState::$actionsCache[$ck] = $out;
 		return $out;
 	}
 
@@ -1897,39 +2075,45 @@ class homeboard extends eqLogic {
 		$cmdId = (int) $_cmdId;
 		$allowed = self::allowedActions();
 		if ($cmdId <= 0 || !isset($allowed[$cmdId])) {
-			throw new Exception('403 Commande non autorisée par Homeboard');
+			throw new homeboardException('403 Commande non autorisée par Homeboard');
 		}
 		$cmd = cmd::byId($cmdId);
 		if (!is_object($cmd)) {
-			throw new Exception('Commande introuvable');
+			throw new homeboardException('Commande introuvable');
 		}
 		if ($cmd->getType() !== 'action') {
-			throw new Exception('Cette commande n\'est pas exécutable');
+			throw new homeboardException('Cette commande n\'est pas exécutable');
 		}
 		$eq = $cmd->getEqLogic();
 		/* hasRight() est une méthode d'eqLogic (droits par équipement), pas une
 		   fonction globale : l'ancien appel ne vérifiait donc rien. */
 		if (is_object($eq) && method_exists($eq, 'hasRight') && !$eq->hasRight('x')) {
-			throw new Exception('401 Unauthorized');
+			throw new homeboardException('401 Unauthorized');
 		}
 		if (is_object($eq) && (int) $eq->getIsEnable() !== 1) {
-			throw new Exception('Équipement désactivé dans Jeedom');
+			throw new homeboardException('Équipement désactivé dans Jeedom');
 		}
 		/* Protections natives de Jeedom : une commande qui exige une confirmation
 		   ou un code d'accès n'est pas exécutable sans interface pour les demander.
 		   Le point d'entrée cmd.ajax du cœur les contrôle, execCmd() non : on
 		   refuse explicitement plutôt que de passer outre. */
 		if ($cmd->getConfiguration('actionConfirm') == 1) {
-			throw new Exception('Commande protégée par une confirmation dans Jeedom : à exécuter depuis Jeedom');
+			throw new homeboardException('Commande protégée par une confirmation dans Jeedom : à exécuter depuis Jeedom');
 		}
 		if (trim((string) $cmd->getConfiguration('actionCodeAccess')) !== '') {
-			throw new Exception('Commande protégée par un code d\'accès : à exécuter depuis Jeedom');
+			throw new homeboardException('Commande protégée par un code d\'accès : à exécuter depuis Jeedom');
 		}
 		$sub = $cmd->getSubType();
 		/* Une commande qui attend une valeur ne s'exécute pas sans elle : un
 		   appel vide produirait une erreur sporadique ou rien du tout. */
 		if (($_value === null || $_value === '') && in_array($sub, array('slider', 'color', 'select', 'message'), true)) {
-			throw new Exception('Valeur manquante pour cette commande');
+			throw new homeboardException('Valeur manquante pour cette commande');
+		}
+		/* Point d'injection des tests : empêche toute actuation réelle pendant
+		   la suite de tests (voir tests/run.php). Nul en production. */
+		if (is_callable(homeboardState::$execSpy)) {
+			call_user_func(homeboardState::$execSpy, $cmdId, $_value);
+			return;
 		}
 		if ($_value === null || $_value === '') {
 			$cmd->execCmd();
@@ -1938,16 +2122,12 @@ class homeboard extends eqLogic {
 			   une valeur hors bornes ou hors liste est refusée côté serveur. */
 			if ($sub === 'slider') {
 				if (!is_numeric($_value)) {
-					throw new Exception('Valeur non numérique');
+					throw new homeboardException('Valeur non numérique');
 				}
 				/* Bornes et pas respectés côté serveur : l'interface arrondit
 				   déjà, mais elle n'est pas la sécurité. */
-				$_value = homeboardPure::clampStep(
-					$_value,
-					$cmd->getConfiguration('minValue', ''),
-					$cmd->getConfiguration('maxValue', ''),
-					$cmd->getConfiguration('step', '')
-				);
+				$rng = self::cmdRange($cmd);
+				$_value = homeboardPure::clampStep($_value, $rng[0], $rng[1], $rng[2]);
 			} elseif ($sub === 'select') {
 				$list = (string) $cmd->getConfiguration('listValue', '');
 				if ($list !== '') {
@@ -1957,12 +2137,12 @@ class homeboard extends eqLogic {
 						$allowed[] = trim($bits[0]);
 					}
 					if (!in_array((string) $_value, $allowed, true)) {
-						throw new Exception('Valeur absente de la liste autorisée');
+						throw new homeboardException('Valeur absente de la liste autorisée');
 					}
 				}
 			} elseif ($sub === 'color') {
 				if (!preg_match('/^#[0-9a-fA-F]{6}$/', (string) $_value)) {
-					throw new Exception('Couleur invalide');
+					throw new homeboardException('Couleur invalide');
 				}
 			} elseif ($sub === 'message') {
 				$_value = mb_substr((string) $_value, 0, 1000);
@@ -2176,10 +2356,10 @@ class homeboard extends eqLogic {
 	public static function importTiles($_rows) {
 		$rows = json_decode($_rows, true);
 		if (!is_array($rows)) {
-			throw new Exception('Données invalides');
+			throw new homeboardException('Données invalides');
 		}
 		if (count($rows) > 500) {
-			throw new Exception('Trop de lignes à importer (500 maximum)');
+			throw new homeboardException('Trop de lignes à importer (500 maximum)');
 		}
 		$rooms = array();
 		$maxRoomPos = 0;
@@ -2337,4 +2517,5 @@ class homeboardState {
 	public static $legacyProbe = null;
 	public static $tilesCache = array();
 	public static $actionsCache = array();
+	public static $execSpy = null;
 }

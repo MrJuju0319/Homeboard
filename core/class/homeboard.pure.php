@@ -8,6 +8,12 @@
  * dans homeboard.class.php.
  */
 
+/* Exception métier du plugin : seul ce type est renvoyé tel quel au navigateur.
+   Toute autre exception (SQL, plugin tiers, erreur interne) est journalisée et
+   remplacée par un message neutre côté client. */
+class homeboardException extends Exception {
+}
+
 class homeboardPure {
 
 	/* Longueur maximale d'un libellé de tuile ou de pièce (colonne varchar). */

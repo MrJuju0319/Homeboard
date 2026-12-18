@@ -47,7 +47,7 @@ try {
 	ajax::init(array('layout', 'values', 'history', 'adminData', 'searchCmd', 'scan', 'scenarioState', 'scenarios'));
 
 	if (!isConnect()) {
-		throw new Exception('401 Unauthorized');
+		throw new homeboardException('401 Unauthorized');
 	}
 
 	$action = init('action');
@@ -71,33 +71,33 @@ try {
 	   repli : sinon une page laissée ouverte sur un tableau supprimé écrirait
 	   dans le tableau par défaut. La lecture garde son repli documenté. */
 	if (in_array($action, $writeActions, true) && $hbRef !== '' && !homeboard::boardExists($hbRef)) {
-		throw new Exception('Tableau de bord introuvable : ' . $hbRef);
+		throw new homeboardException('Tableau de bord introuvable : ' . $hbRef);
 	}
 	if (in_array($action, $writeActions, true)) {
 		$site = isset($_SERVER['HTTP_SEC_FETCH_SITE']) ? $_SERVER['HTTP_SEC_FETCH_SITE'] : '';
 		$origin = isset($_SERVER['HTTP_ORIGIN']) ? $_SERVER['HTTP_ORIGIN'] : '';
 		if ($site === '' && $origin === '') {
-			throw new Exception('403 Contrôle d\'origine absent');
+			throw new homeboardException('403 Contrôle d\'origine absent');
 		}
 		if ($site !== '' && !in_array($site, array('same-origin', 'none'), true)) {
-			throw new Exception('403 Requête cross-origin refusée');
+			throw new homeboardException('403 Requête cross-origin refusée');
 		}
 		$scheme = hbRequestScheme();
 		$host = isset($_SERVER['HTTP_HOST']) ? (string) $_SERVER['HTTP_HOST'] : '';
 		$h = parse_url($scheme . '://' . $host);
 		$hhost = (isset($h['host']) && $h['host'] !== '') ? strtolower($h['host']) : '';
 		if ($hhost === '') {
-			throw new Exception('403 Hôte de la requête illisible');
+			throw new homeboardException('403 Hôte de la requête illisible');
 		}
 		if ($origin !== '' && !homeboardPure::originMatches($scheme, $hhost, isset($h['port']) ? $h['port'] : null, $origin)) {
-			throw new Exception('403 Origin invalide');
+			throw new homeboardException('403 Origin invalide');
 		}
 	}
 
 	$adminActions = array('saveSettings', 'saveRoom', 'deleteRoom', 'saveTile', 'saveTiles',
 		'deleteTile', 'searchCmd', 'adminData', 'scan', 'import', 'scenarios');
 	if (in_array($action, $adminActions, true) && !isConnect('admin')) {
-		throw new Exception('401 Unauthorized - droits administrateur requis');
+		throw new homeboardException('401 Unauthorized - droits administrateur requis');
 	}
 
 	switch ($action) {
@@ -207,13 +207,15 @@ try {
 			break;
 
 		default:
-			throw new Exception('Méthode inconnue : ' . $action);
+			throw new homeboardException('Méthode inconnue : ' . $action);
 	}
 } catch (Throwable $e) {
-	/* Erreur métier (Exception sans SQL) : message lisible tel quel. Erreur
-	   technique : journalisée, message neutre au client. */
+	/* Seule une homeboardException est un message métier lisible tel quel.
+	   Tout le reste (SQL, plugin tiers, erreur interne) est journalisé et
+	   remplacé par un message neutre : Jeedom peut lever une Exception
+	   générique contenant la requête SQL. */
 	$msg = (string) $e->getMessage();
-	$business = ($e instanceof Exception) && !($e instanceof PDOException);
+	$business = ($e instanceof homeboardException);
 	if (!$business) {
 		log::add('homeboard', 'error', 'AJAX ' . $action . ' : ' . get_class($e) . ' — ' . $msg);
 		$msg = 'Erreur technique, voir le journal Homeboard';
