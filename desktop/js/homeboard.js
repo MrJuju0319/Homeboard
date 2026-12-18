@@ -1333,6 +1333,11 @@
 				html += '<div class="hb-detail__row"><button class="hb-bigbtn" data-act="chart">' +
 					svg('chart') + '<span>Voir la courbe</span></button></div>';
 			}
+		} else if (!canToggle(t)) {
+			/* Tuile d'état sans commande On/Off (présence, statut réseau) : la
+			   feuille affiche l'état, pas un bouton qui échouerait. */
+			var s3 = tileState(t);
+			html += '<div class="hb-detail__value">' + esc((s3 && (s3.display || s3.value)) || '—') + '</div>';
 		} else {
 			html += '<div class="hb-detail__row"><button class="hb-bigbtn' + (on ? ' is-primary' : '') +
 				'" data-act="toggle">' + svg('power') + '<span>' + (on ? 'Allumé' : 'Éteint') +
@@ -1646,6 +1651,13 @@
 			});
 	}
 
+	/* Une tuile d'état sans commande On/Off (présence, statut réseau, contact) :
+	   il n'y a rien à basculer. */
+	function canToggle(t) {
+		var c = (t && t.caps) || {};
+		return !!(c.on || c.off || c.toggle);
+	}
+
 	function toggle(t) {
 		var c = t.caps || {};
 		var on = isOn(t);
@@ -1814,7 +1826,7 @@
 				}
 				return;
 			}
-			if (t.kind === 'thermostat' || t.kind === 'camera' || t.kind === 'shutter') {
+			if (t.kind === 'thermostat' || t.kind === 'camera' || t.kind === 'shutter' || !canToggle(t)) {
 				openDetail(t);
 				return;
 			}
@@ -1830,7 +1842,9 @@
 			if (!t) { return; }
 			if (t.kind === 'scene') { runScene(t); return; }
 			if (t.kind === 'button') { pressButton(t); return; }
-			if (t.kind !== 'thermostat' && t.kind !== 'sensor') { toggle(t); }
+			if (t.kind === 'thermostat' || t.kind === 'sensor') { return; }
+			if (!canToggle(t)) { openDetail(t); return; }
+			toggle(t);
 		});
 
 		window.addEventListener('scroll', scheduleNavFollow, { passive: true });

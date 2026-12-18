@@ -250,6 +250,10 @@ Deux types de tuiles déclenchent une action au lieu d'afficher un état.
   héritée.
 - L'appui long sur une tuile d'action ne cherche pas à ouvrir une feuille de
   détail : il déclenche l'action, comme un appui court.
+- **Tuile d'état sans commande On/Off** (présence, statut réseau, contact) :
+  l'appui ouvre la feuille de détail qui affiche l'état (« Présence », « Absence »,
+  « Ouvert »…) au lieu d'un bouton qui échouerait ; le message « Aucune commande
+  On/Off trouvée » n'apparaît plus.
 
 ## Fiabilité de l'affichage
 
