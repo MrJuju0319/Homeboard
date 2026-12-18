@@ -22,6 +22,28 @@
 	--hb-pad: 16px;
 }
 
+/* Le shell PWA ne propose jamais la sélection ni le menu « Copier » : un
+   appui long sur iOS ouvrait encore la loupe et le menu dans la marge, sous
+   les feuilles ou sur le body nu, hors de #hb-root. La règle est posée sur
+   html et body (héritage dans tout le document) ; seuls les champs de
+   saisie gardent la sélection. */
+html,
+body {
+	-webkit-user-select: none;
+	-moz-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+html input,
+html textarea {
+	-webkit-user-select: text;
+	-moz-user-select: text;
+	user-select: text;
+	-webkit-touch-callout: default;
+}
+
 #hb-root {
 	background: var(--hb-bg);
 	color: var(--hb-txt);
