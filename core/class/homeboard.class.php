@@ -696,8 +696,19 @@ class homeboard extends eqLogic {
 
 	public static function deleteRoom($_id) {
 		$id = (int) $_id;
-		DB::Prepare('DELETE FROM homeboard_room WHERE id = ?', array($id));
-		DB::Prepare('UPDATE homeboard_tile SET room_id = 0 WHERE room_id = ?', array($id));
+		/* Suppression et détachement dans la même transaction : sans elle, un
+		   échec du second UPDATE laissait la pièce supprimée et des tuiles
+		   pointées vers une pièce inexistante — donc invisibles. */
+		$db = DB::getConnection();
+		$db->beginTransaction();
+		try {
+			DB::Prepare('DELETE FROM homeboard_room WHERE id = ?', array($id));
+			DB::Prepare('UPDATE homeboard_tile SET room_id = 0 WHERE room_id = ?', array($id));
+			$db->commit();
+		} catch (Throwable $e) {
+			$db->rollBack();
+			throw $e;
+		}
 	}
 
 	/* ============================================================
@@ -1293,7 +1304,10 @@ class homeboard extends eqLogic {
 				if (!is_object($sc) || (int) $sc->getIsActive() !== 1) {
 					continue;
 				}
-				if (method_exists($sc, 'hasRight') && !$sc->hasRight('r')) {
+				/* buildSceneTile() n'affiche la tuile qu'avec le droit 'x' : une
+				   tuile 'r' sans 'x' était comptée comme affichée par sceneTiled()
+				   et son état renvoyé, alors que rien n'était montré. */
+				if (method_exists($sc, 'hasRight') && !$sc->hasRight('x')) {
 					continue;
 				}
 				$out[] = $row;
@@ -1848,7 +1862,7 @@ class homeboard extends eqLogic {
 			FROM eqLogic e LEFT JOIN object o ON o.id = e.object_id
 			WHERE e.isEnable = 1 ORDER BY o.name, e.name', array(), DB::FETCH_TYPE_ALL);
 		$used = array();
-		foreach (DB::Prepare('SELECT cmd_id FROM homeboard_tile', array(), DB::FETCH_TYPE_ALL) as $u) {
+		foreach (DB::Prepare('SELECT cmd_id FROM homeboard_tile WHERE eq_id = ?', array(self::boardId()), DB::FETCH_TYPE_ALL) as $u) {
 			$used[(int) $u['cmd_id']] = true;
 		}
 		$out = array();

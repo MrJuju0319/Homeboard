@@ -107,8 +107,9 @@ aucun build : PHP + JS natif.
   l'affichage suit sans rien envoyer. Le geste appartient au curseur : ni appui
   long, ni ouverture de feuille, ni bascule de la tuile.
 - Toutes les cibles font au moins 44 px : pilules de mode en sélecteur segmenté,
-  curseurs avec une zone de 40 px de haut, piste de 8 à 10 px et pouce de 22 à
-  28 px.
+  curseurs avec une zone de 44 px de haut, piste de 8 à 10 px et pouce de 22 à
+  28 px. L'interrupteur des réglages garde sa pastille de 30 px mais sa zone de
+  frappe couvre 44 px.
 - Retour d'appui immédiat (échelle + luminosité) et vibration courte sur Android ;
   les actions basculent en optimiste, la confirmation arrive ensuite.
 - Le curseur de luminosité n'est plus dans la tuile : sur un écran tactile il se
@@ -221,7 +222,8 @@ horloge, rythme de rafraîchissement) et les pièces.
 > recherche exacte — pas un `LIKE`, où `_` est un joker). Une interruption en
 > cours de route reste reprise sans doublon : les tableaux déjà créés sont
 > retrouvés par leur slug, les tuiles sont rattachées, la table n'est renommée
-> qu'à la fin. `homeboard_board_old` peut être effacée une fois les tableaux vérifiés.
+> qu'à la fin. `homeboard_board_old` n'est supprimée que par la désinstallation du
+> plugin, avec le reste de ses tables.
 
 La vue plein écran dans Jeedom
 (`index.php?v=d&p=homeboard&m=homeboard&board=<id|slug>`) demande seulement une

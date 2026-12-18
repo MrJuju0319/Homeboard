@@ -132,7 +132,7 @@ $hbIcons = homeboard::iconList();
 						echo '<span class="label label-default">' . htmlspecialchars((string) jeeObject::byId($eq->getObject_id())->getName()) . '</span> ';
 					}
 					if ($slug !== '') {
-						echo '<span class="label label-info">' . $slug . '</span>';
+						echo '<span class="label label-info">' . htmlspecialchars((string) $slug) . '</span>';
 					}
 					echo '</span>';
 					echo '</div>';
@@ -204,7 +204,7 @@ $hbIcons = homeboard::iconList();
 									<option value="">{{Aucun}}</option>
 									<?php
 									foreach (jeeObject::all() as $object) {
-										echo '<option value="' . (int) $object->getId() . '">' . $object->getName() . '</option>';
+										echo '<option value="' . (int) $object->getId() . '">' . htmlspecialchars((string) $object->getName()) . '</option>';
 									}
 									?>
 								</select>

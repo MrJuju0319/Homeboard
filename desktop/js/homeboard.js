@@ -105,6 +105,14 @@
 			return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
 		}).join('&');
 		var opts = { credentials: 'same-origin', cache: 'no-store' };
+		var ctrl = ('AbortController' in window) ? new AbortController() : null;
+		var timer = null;
+		if (ctrl) {
+			opts.signal = ctrl.signal;
+			/* Une requête qui ne revient jamais laissait S.polling à true :
+			   plus aucun rafraîchissement ensuite. 12 s, puis on abandonne. */
+			timer = setTimeout(function () { ctrl.abort(); }, 12000);
+		}
 		var url = API;
 		if ((method || 'GET').toUpperCase() === 'POST') {
 			/* Les actions d'écriture passent en POST : Jeedom (ajax::init)
@@ -115,8 +123,10 @@
 		} else {
 			url = API + (API.indexOf('?') >= 0 ? '&' : '?') + qs;
 		}
+		var done = function () { if (timer) { clearTimeout(timer); timer = null; } };
 		return fetch(url, opts)
 			.then(function (r) {
+				done();
 				if (r.status === 401 || r.status === 403) {
 					var e1 = new Error('Session expirée ou droits insuffisants — recharge la page');
 					e1.session = true;
@@ -136,6 +146,12 @@
 			.then(function (j) {
 				if (!j || j.state !== 'ok') { throw new Error((j && j.result) ? j.result : 'Erreur API'); }
 				return j.result;
+			}, function (e) {
+				done();
+				if (e && e.name === 'AbortError') {
+					throw new Error('Délai dépassé — le tableau de bord ne répond pas');
+				}
+				throw e;
 			});
 	}
 
@@ -288,6 +304,12 @@
 		b.classList.toggle('hb-d-large', PREFS.density === 'large');
 		b.classList.toggle('hb-no-widgets', !Number(PREFS.widgets));
 		b.classList.toggle('hb-no-sections', !Number(PREFS.sections));
+		if (!Number(PREFS.screen) && wake.sentinel) {
+			/* Sans libération explicite, décocher « Écran allumé » ne rendait
+			   l'écran à la veille qu'après avoir quitté ou masqué la page. */
+			wake.sentinel.release().catch(function () {});
+			wake.sentinel = null;
+		}
 		keepAwake();
 	}
 
@@ -534,6 +556,10 @@
 		wallIdle();
 	}
 
+	function wallOnVisible() {
+		if (document.visibilityState === 'visible') { wallWake(); }
+	}
+
 	function applyWallMode() {
 		var on = !!(S.home && Number(S.home.wallMode));
 		document.body.classList.toggle('hb-wall', on);
@@ -545,6 +571,15 @@
 				clearTimeout(wall.timer);
 				clearInterval(wall.clockTimer);
 				clearInterval(wall.driftTimer);
+				['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
+					document.removeEventListener(ev, wallWake);
+				});
+				document.removeEventListener('visibilitychange', wallOnVisible);
+				wall.bound = false;
+				if (wall.lock) {
+					wall.lock.release().catch(function () {});
+					wall.lock = null;
+				}
 			} else {
 				wallIdle();
 			}
@@ -555,9 +590,7 @@
 		['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
 			document.addEventListener(ev, wallWake, { passive: true });
 		});
-		document.addEventListener('visibilitychange', function () {
-			if (document.visibilityState === 'visible') { wallWake(); }
-		});
+		document.addEventListener('visibilitychange', wallOnVisible);
 		wallIdle();
 	}
 
@@ -2005,8 +2038,14 @@
 				'<p>Le tableau de bord lit ses données avec ta session Jeedom. Ouvre Jeedom sur ce ' +
 				'même domaine, connecte-toi, puis reviens ici.</p>' +
 				'<p><a class="hb-btn" href="' + esc(loginUrl) + '">Ouvrir Jeedom</a> ' +
-				'<button type="button" class="hb-btn" onclick="location.reload()">Réessayer</button></p>' +
+				'<button type="button" class="hb-btn" id="hb-retry">Réessayer</button></p>' +
 				'</div>';
+			/* Pas de gestionnaire inline : la CSP de la PWA interdit les
+			   attributs onclick (script-src-attr 'none'). */
+			var retry = document.getElementById('hb-retry');
+			if (retry) {
+				retry.addEventListener('click', function () { location.reload(); });
+			}
 			return;
 		}
 		/* Service worker : uniquement sur la page PWA (pas sur le dashboard
