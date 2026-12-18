@@ -1673,24 +1673,44 @@
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
 		detailChartData(el, t, 'day');
+		el.addEventListener('keydown', function (e) {
+			if (S.sheet && e.key === 'Tab') { S.sheet.pointerUsed = false; }
+		});
 		el.addEventListener('click', detailClick);
 		el.addEventListener('input', detailInput);
 		el.addEventListener('change', detailChange);
 		/* Marque l'appui en cours pour que le rafraîchissement automatique ne
 		   reconstruise pas le panneau sous le doigt. */
-		el.addEventListener('pointerdown', function () {
-			if (S.sheet) { S.sheet.pressing = true; }
+		el.addEventListener('pointerdown', function (e) {
+			if (!S.sheet) { return; }
+			S.sheet.pressing = true;
+			/* Interaction au doigt/souris : le focus posé sur un bouton par
+			   le navigateur ne doit plus geler le rafraîchissement du panneau
+			   (seul le parcours clavier conserve le focus à travers les
+			   reconstructions). */
+			S.sheet.pointerUsed = true;
+			/* Sur quelle commande le doigt s'est posé : un bouton (fermer,
+			agrandir, période, action) doit recevoir son clic avant toute
+			reconstruction du panneau. */
+			S.sheet.downBtn = (e.target && e.target.closest)
+				? e.target.closest('[data-close],[data-act],[data-dperiod]') : null;
 		});
 		var release = function () {
 			if (!S.sheet) { return; }
+			var hadBtn = !!S.sheet.downBtn;
 			S.sheet.pressing = false;
+			S.sheet.downBtn = null;
 			/* Un geste annulé (pointercancel) ne déclenche pas change : sans
 			   cette remise à zéro, S.dragging resterait vrai et la feuille
 			   comme les tuiles cesseraient de se rafraîchir. */
 			setDragging(false);
 			if (S.sheet.retry) {
 				S.sheet.retry = false;
-				setTimeout(refreshDetail, 120);
+				/* 120 ms suffisait à dépasser le clic sur mobile : le panneau
+				   était reconstruit entre le lever du doigt et le clic, le
+				   bouton Fermer disparaissait et la feuille restait bloquée
+				   ouverte. On laisse au clic le temps d'arriver. */
+				setTimeout(refreshDetail, hadBtn ? 700 : 120);
 			}
 		};
 		el.addEventListener('pointerup', release);
@@ -1702,7 +1722,7 @@
 		/* Reconstruction évitée tant qu'un contrôle du panneau a le focus
 		   (clavier, lecteur d'écran) : sinon le focus disparaissait à chaque
 		   polling réussi. Il est repris au cycle suivant. */
-		if (S.sheet.el && S.sheet.el.contains(document.activeElement) &&
+		if (!S.sheet.pointerUsed && S.sheet.el && S.sheet.el.contains(document.activeElement) &&
 			document.activeElement && document.activeElement.tagName !== 'BODY') { return; }
 		/* Ne jamais reconstruire le panneau pendant un appui : le bouton serait
 		   détruit avant que son click ne parte. */
@@ -1941,13 +1961,21 @@
 	   geste se termine : sinon une valeur reçue entre-temps restait affichée
 	   dans son ancien état jusqu'au prochain changement réel. */
 	function setDragging(v) {
+		var was = S.dragging;
 		S.dragging = !!v;
-		if (!S.dragging && S.renderDeferred) {
+		if (S.dragging) { return; }
+		if (S.renderDeferred) {
 			S.renderDeferred = false;
 			refreshTiles();
 		}
-		if (!S.dragging && S.sheet && S.sheet.kind === 'detail') {
-			refreshDetail();
+		/* Ne reconstruire la feuille que si un glissement vient réellement de
+		   finir : release() appelle setDragging(false) à chaque lever de
+		   doigt, même sans glissement. Avec un appel systématique, le panneau
+		   était reconstruit entre pointerup et click, le bouton qui venait
+		   d'être touché (Fermer, Agrandir, période) disparaissait avant son
+		   clic et la feuille restait bloquée ouverte. */
+		if (was && S.sheet && S.sheet.kind === 'detail') {
+			setTimeout(refreshDetail, 0);
 		}
 	}
 
