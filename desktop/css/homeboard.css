@@ -1645,6 +1645,51 @@ body.hb-asleep {
 	gap: 10px;
 }
 
+/* Graphique intégré à la feuille de détail (sous les options). */
+.hb-detail__chart {
+	margin-top: 16px;
+	padding-top: 12px;
+	border-top: 1px solid var(--hb-line);
+}
+
+.hb-detail__charthead {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.hb-detail__charthead .hb-periods {
+	margin: 0 0 10px;
+}
+
+.hb-detail__expand {
+	flex: 0 0 auto;
+	min-height: 44px;
+	padding: 0 14px;
+	margin-bottom: 10px;
+	border-radius: 999px;
+	border: 1px solid var(--hb-line);
+	background: transparent;
+	color: var(--hb-mute);
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.hb-detail__expand:hover {
+	color: var(--hb-txt);
+	border-color: var(--hb-line-hi);
+}
+
+.hb-detail__chart .hb-bigchart__svg {
+	height: 150px;
+}
+
+.hb-detail__chart .hb-sheet__stats {
+	margin-top: 10px;
+}
+
 .hb-bigbtn {
 	flex: 1 1 auto;
 	min-height: 52px;

@@ -75,6 +75,7 @@
 		sheet: null,
 		sparks: {},
 		sparkTs: {},
+		detailCharts: {},
 		favById: {},
 		locked: false,
 		abort: null,
@@ -1009,6 +1010,15 @@
 			var y = padT + (i * (H - padT - padB) / 3);
 			grid += '<line x1="0" y1="' + y + '" x2="' + W + '" y2="' + y + '" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>';
 		}
+		/* Étiquettes d'axe adaptées à la durée couverte : en heures sur 24 h,
+		   en dates au-delà (7 j / 30 j ne doivent pas afficher « 20:15 »). */
+		var lbl = function (ts) {
+			if (Math.abs(x1 - x0) > 26 * 3600 * 1000) {
+				var d = new Date(ts);
+				return (d.getDate() < 10 ? '0' : '') + d.getDate() + '/' + (d.getMonth() < 9 ? '0' : '') + (d.getMonth() + 1);
+			}
+			return hhmm(ts);
+		};
 		return '<div class="hb-bigchart">' +
 			'<div class="hb-bigchart__ylabels"><span>' + esc(fmt(max, undefined)) + '</span>' +
 			'<span>' + esc(fmt(min, undefined)) + '</span></div>' +
@@ -1017,7 +1027,7 @@
 			'<path d="' + area + '" fill="rgba(245,158,11,0.10)"/>' +
 			'<path d="' + d + '" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round" ' +
 			'stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>' +
-			'<div class="hb-bigchart__xlabels"><span>' + esc(hhmm(x0)) + '</span><span>' + esc(hhmm(x1)) + '</span></div>' +
+			'<div class="hb-bigchart__xlabels"><span>' + esc(lbl(x0)) + '</span><span>' + esc(lbl(x1)) + '</span></div>' +
 			'</div>';
 	}
 
@@ -1492,6 +1502,23 @@
 		} else {
 			html += detailOtherHtml(t, c, on);
 		}
+		/* Graphique en plus des options : dès que la tuile a une commande
+		   historisée (prise, thermostat, sonde…). Dessiné dans la feuille,
+		   sans quitter les commandes. */
+		if (t.chart) {
+			html += '<div class="hb-detail__chart" data-dchart>' +
+				'<div class="hb-detail__charthead">' +
+				'<div class="hb-periods">' +
+				'<button type="button" data-dperiod="day" class="is-active">24 h</button>' +
+				'<button type="button" data-dperiod="week">7 jours</button>' +
+				'<button type="button" data-dperiod="month">30 jours</button>' +
+				'</div>' +
+				'<button type="button" class="hb-detail__expand" data-act="chart">Agrandir</button>' +
+				'</div>' +
+				'<div data-dchart-body><div class="hb-chart-empty">Chargement…</div></div>' +
+				'<div class="hb-sheet__stats" data-dchart-stats></div>' +
+				'</div>';
+		}
 		return html + '</div>';
 	}
 
@@ -1582,10 +1609,6 @@
 			var s2 = tileState(t);
 			html += '<div class="hb-detail__value">' + esc(s2 ? s2.display : '—') +
 				(s2 && s2.unit ? '<small>' + esc(s2.unit) + '</small>' : '') + '</div>';
-			if (t.chart) {
-				html += '<div class="hb-detail__row"><button class="hb-bigbtn" data-act="chart">' +
-					svg('chart') + '<span>Voir la courbe</span></button></div>';
-			}
 		} else if (!canToggle(t)) {
 			/* Tuile d'état sans commande On/Off (présence, statut réseau) : la
 			   feuille affiche l'état, pas un bouton qui échouerait. */
@@ -1598,6 +1621,44 @@
 		}
 		return html;
 	}
+	/* Graphique intégré à la feuille de détail. Le cache (5 min) permet au
+	   rafraîchissement automatique du panneau de redessiner sans requête ni
+	   clignotement. */
+	function detailChartData(el, t, period) {
+		var box = el ? el.querySelector('[data-dchart-body]') : null;
+		var st = S.sheet;
+		if (!box || !t || !t.chart || !st) { return; }
+		var ck = t.chart.cmd_id + '|' + period;
+		var cached = S.detailCharts[ck];
+		var seq = (st.dseq = (st.dseq || 0) + 1);
+		var render = function (h) {
+			box.innerHTML = bigChart(h.points);
+			var stats = el.querySelector('[data-dchart-stats]');
+			if (!stats) { return; }
+			if (h.min === null || h.min === undefined) {
+				stats.textContent = 'Aucune donnée sur cette période.';
+			} else {
+				stats.innerHTML = '<span><b>' + fmt(h.min, undefined) + '</b> min</span>' +
+					'<span><b>' + fmt(h.avg, undefined) + '</b> moy</span>' +
+					'<span><b>' + fmt(h.max, undefined) + '</b> max</span>' +
+					'<span><b>' + fmt(h.last, undefined) + '</b> dernier</span>';
+			}
+		};
+		if (cached && (Date.now() - cached.ts) < 300000) {
+			render(cached.data);
+			return;
+		}
+		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
+		api({ action: 'history', cmd_id: t.chart.cmd_id, period: period }).then(function (h) {
+			S.detailCharts[ck] = { ts: Date.now(), data: h };
+			if (S.sheet !== st || st.dseq !== seq || st.kind !== 'detail') { return; }
+			render(h);
+		}).catch(function (e) {
+			if (S.sheet !== st || st.dseq !== seq || st.kind !== 'detail') { return; }
+			box.innerHTML = '<div class="hb-chart-empty">' + esc(e.message) + '</div>';
+		});
+	}
+
 	function openDetail(t) {
 		closeSheet();
 		rememberFocus();
@@ -1608,9 +1669,10 @@
 			detailHtml(t) + '</div>';
 		document.body.appendChild(el);
 		applyFillVars(el);
-		S.sheet = { el: el, tile: t, kind: 'detail' };
+		S.sheet = { el: el, tile: t, kind: 'detail', dperiod: 'day' };
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
+		detailChartData(el, t, 'day');
 		el.addEventListener('click', detailClick);
 		el.addEventListener('input', detailInput);
 		el.addEventListener('change', detailChange);
@@ -1655,6 +1717,11 @@
 		if (panel) {
 			panel.innerHTML = detailHtml(t);
 			applyFillVars(panel);
+			var cur = S.sheet.dperiod || 'day';
+			Array.prototype.forEach.call(panel.querySelectorAll('[data-dperiod]'), function (b) {
+				b.classList.toggle('is-active', b.getAttribute('data-dperiod') === cur);
+			});
+			detailChartData(panel, t, cur);
 		}
 	}
 
@@ -1669,6 +1736,29 @@
 
 	function detailClick(e) {
 		if (e.target.closest('[data-close]')) { closeSheet(); return; }
+		/* Période du graphique : n'agit pas sur la domotique, donc traitée
+		   avant le contrôle des droits d'action (une sonde n'en a aucun). */
+		var dp = e.target.closest('[data-dperiod]');
+		if (dp && S.sheet) {
+			var per = dp.getAttribute('data-dperiod');
+			S.sheet.dperiod = per;
+			Array.prototype.forEach.call(S.sheet.el.querySelectorAll('[data-dperiod]'), function (x) {
+				x.classList.toggle('is-active', x === dp);
+			});
+			detailChartData(S.sheet.el, S.sheet.tile, per);
+			return;
+		}
+		var ab = e.target.closest('[data-act="chart"]');
+		if (ab && S.sheet && S.sheet.tile && S.sheet.tile.chart) {
+			var tc = S.sheet.tile;
+			var ch = tc.chart;
+			closeSheet();
+			openSheet({
+				cmd_id: ch.cmd_id, label: tc.label, room: tc.sub, chart_label: ch.label,
+				unit: ch.unit, value: tc.state.value, tile_id: tc.id, icon: tc.icon
+			});
+			return;
+		}
 		var b = e.target.closest('[data-act]');
 		if (!b || !S.sheet) { return; }
 		var t = S.sheet.tile;
