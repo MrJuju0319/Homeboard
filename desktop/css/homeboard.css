@@ -627,39 +627,6 @@ body.hb-standalone {
 	color: var(--hb-mute);
 }
 
-.hb-thermo__modes {
-	display: flex;
-	gap: 5px;
-	flex-wrap: wrap;
-	justify-content: flex-end;
-	max-width: 55%;
-}
-
-.hb-mode {
-	padding: 4px 9px;
-	border-radius: 999px;
-	border: 1px solid var(--hb-line);
-	background: transparent;
-	color: var(--hb-mute);
-	font-size: 11px;
-	font-weight: 500;
-	text-transform: capitalize;
-	cursor: pointer;
-	white-space: nowrap;
-	transition: color 0.15s, border-color 0.15s, background 0.15s;
-}
-
-.hb-mode:hover {
-	color: var(--hb-txt);
-	border-color: var(--hb-line-hi);
-}
-
-.hb-mode.is-active {
-	color: var(--hb-accent);
-	border-color: var(--hb-accent-line);
-	background: var(--hb-accent-soft);
-}
-
 .hb-thermo__foot {
 	display: flex;
 	align-items: center;
@@ -1581,9 +1548,13 @@ body.hb-asleep {
 	flex: 0 0 auto;
 }
 
+/* Modes d'un thermostat sur la tuile : un seul conteneur, une seule définition
+   de bouton (l'ancienne version en pilule était entièrement écrasée ici). */
 .hb-thermo__modes {
 	display: flex;
 	flex-wrap: nowrap;
+	align-items: center;
+	justify-content: stretch;
 	flex: 1 1 auto;
 	gap: 2px;
 	max-width: none;
@@ -1607,7 +1578,13 @@ body.hb-asleep {
 	font-size: 12px;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	white-space: nowrap;
 	touch-action: manipulation;
+	cursor: pointer;
+}
+
+.hb-mode:hover {
+	color: var(--hb-txt);
 }
 
 .hb-mode.is-active {
@@ -1721,6 +1698,8 @@ body.hb-asleep {
 	color: var(--hb-accent);
 }
 
+/* Deux usages : modes du thermostat dans la feuille de détail (.hb-seg) et
+   choix de densité dans la feuille Affichage (.hb-seg--prefs). */
 .hb-seg {
 	display: flex;
 	gap: 3px;
@@ -2379,11 +2358,14 @@ button.hb-icobtn:active {
 	background: var(--hb-accent);
 }
 
-.hb-seg {
+.hb-seg--prefs {
 	display: inline-flex;
 	flex: none;
+	gap: 0;
+	padding: 0;
 	border: 1px solid var(--hb-line);
 	border-radius: 10px;
+	background: var(--hb-surface);
 	overflow: hidden;
 }
 
@@ -2515,4 +2497,42 @@ body.hb-no-widgets .hb-widgets {
 	.hb-grid {
 		grid-template-columns: repeat(7, minmax(0, 1fr));
 	}
+}
+
+/* ---------- Vue plein écran dans Jeedom ---------- */
+/* Règles auparavant écrites en <style> dans desktop/php/homeboard_live.php ;
+   les classes body sont posées par desktop/js/homeboard.live.js. */
+
+body.hb-live #hb-root.hb-app-root,
+body.hb-live #div_mainContainer > .tab-content > .tab-pane.active > #hb-root {
+	margin: -15px -15px -20px -15px;
+}
+
+body.hb-live-full header#jeedomMenuBar,
+body.hb-live-full #jeedomMenuBar {
+	display: none !important;
+}
+
+body.hb-live-full {
+	padding-top: 0 !important;
+}
+
+body.hb-live-full #div_mainContainer {
+	margin: 0 !important;
+	padding: 0 !important;
+	top: auto !important;
+	position: static !important;
+	height: auto !important;
+	overflow: visible !important;
+}
+
+body.hb-live-full #div_pageContainer {
+	margin: 0 !important;
+	padding: 0 !important;
+}
+
+body.hb-live-full #hb-root.hb-app-root,
+body.hb-live-full #div_mainContainer > .tab-content > .tab-pane.active > #hb-root {
+	margin: 0 !important;
+	width: 100% !important;
 }

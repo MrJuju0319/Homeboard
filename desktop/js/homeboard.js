@@ -1079,16 +1079,76 @@
 		return html;
 	}
 
+	/* ------------------------------------------------------------------ */
+	/*  Dialogues : focus, piège de Tab, retour                           */
+	/* ------------------------------------------------------------------ */
+
+	var lastFocus = null;
+
+	/* Retient le contrôle qui a ouvert le dialogue (premier appel seulement :
+	   une feuille qui en remplace une autre ne perd pas l'origine). */
+	function rememberFocus() {
+		if (lastFocus && document.contains(lastFocus)) { return; }
+		var a = document.activeElement;
+		if (a && a !== document.body && a !== document.documentElement) { lastFocus = a; }
+	}
+
+	function restoreFocus() {
+		var a = lastFocus;
+		lastFocus = null;
+		if (a && document.contains(a) && typeof a.focus === 'function') {
+			try { a.focus({ preventScroll: true }); } catch (e) { try { a.focus(); } catch (e2) {} }
+		}
+	}
+
+	function focusDialog(panel, preferred) {
+		if (!panel) { return; }
+		var target = preferred ? panel.querySelector(preferred) : null;
+		if (!target) { target = panel.querySelector('button:not([disabled]), input:not([disabled]), [href], select, textarea'); }
+		if (target) {
+			try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) {} }
+		}
+	}
+
+	function dialogPanel() {
+		var sels = ['#hb-search .hb-search__panel', '#hb-prefs .hb-sheet__panel', '.hb-sheet .hb-sheet__panel'];
+		for (var i = 0; i < sels.length; i++) {
+			var p = document.querySelector(sels[i]);
+			if (p) { return p; }
+		}
+		return null;
+	}
+
+	/* Tab ne sort pas du panneau ouvert : sans cela, le focus passait derrière
+	   le dialogue (tuiles, barre de navigation) tout en gardant le voile. */
+	function trapTab(e) {
+		if (e.key !== 'Tab') { return; }
+		var panel = dialogPanel();
+		if (!panel) { return; }
+		var f = Array.prototype.filter.call(
+			panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+			function (el) { return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); });
+		if (!f.length) { return; }
+		var first = f[0], last = f[f.length - 1];
+		if (e.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) {
+			e.preventDefault(); last.focus();
+		} else if (!e.shiftKey && document.activeElement === last) {
+			e.preventDefault(); first.focus();
+		}
+	}
+
 	function closeSearch() {
 		var el = document.getElementById('hb-search');
 		if (el && el.parentNode) { el.parentNode.removeChild(el); }
 		document.body.classList.remove('hb-noscroll');
 		searchState = [];
+		restoreFocus();
 	}
 
 	function openSearch() {
 		closePrefs();
 		closeSearch();
+		rememberFocus();
 		var el = document.createElement('div');
 		el.className = 'hb-search';
 		el.id = 'hb-search';
@@ -1200,6 +1260,7 @@
 		var el = document.getElementById('hb-prefs');
 		if (el && el.parentNode) { el.parentNode.removeChild(el); }
 		document.body.classList.remove('hb-noscroll');
+		restoreFocus();
 	}
 
 	function prefToggleHtml(key, label, hint, on) {
@@ -1213,6 +1274,7 @@
 	function openPrefs() {
 		closeSearch();
 		closePrefs();
+		rememberFocus();
 		var hasWidgets = ((S.home && S.home.wallWidgets) || []).length > 0;
 		var dens = '';
 		[['compact', 'Compact'], ['normal', 'Normal'], ['large', 'Large']].forEach(function (d) {
@@ -1226,7 +1288,7 @@
 			'<div class="hb-sheet__sub">Réglages de cet appareil</div></div>' +
 			'<button type="button" class="hb-sheet__close" data-close="1" aria-label="Fermer">' + svg('close') + '</button></div>' +
 			'<div class="hb-pref"><div class="hb-pref__t"><span>Densité</span>' +
-			'<span class="hb-pref__h">Taille des tuiles</span></div><div class="hb-seg">' + dens + '</div></div>' +
+			'<span class="hb-pref__h">Taille des tuiles</span></div><div class="hb-seg hb-seg--prefs">' + dens + '</div></div>' +
 			(hasWidgets ? prefToggleHtml('widgets', 'Widgets', 'Consommation, température, météo…', Number(PREFS.widgets)) : '') +
 			prefToggleHtml('sections', 'Titres de pièces', 'Nom de la pièce au-dessus de ses tuiles', Number(PREFS.sections)) +
 			prefToggleHtml('screen', 'Écran allumé', 'Empêche la tablette de se mettre en veille', Number(PREFS.screen)) +
@@ -1256,10 +1318,13 @@
 				if (k === 'widgets' || k === 'sections') { paintSections(); }
 			}
 		});
+		/* Le focus entre dans la feuille : premier choix de densité. */
+		focusDialog(panel, '.hb-seg--prefs button');
 	}
 
 	function openSheet(ch) {
 		closeSheet();
+		rememberFocus();
 		var el = document.createElement('div');
 		el.className = 'hb-sheet';
 		el.innerHTML = '<div class="hb-sheet__backdrop" data-close="1"></div>' +
@@ -1281,6 +1346,7 @@
 		document.body.appendChild(el);
 		S.sheet = { el: el, ch: ch, period: 'day' };
 		document.body.classList.add('hb-noscroll');
+		focusDialog(el, '.hb-sheet__close');
 
 		el.addEventListener('click', function (e) {
 			if (e.target.closest('[data-close]')) { closeSheet(); return; }
@@ -1332,6 +1398,7 @@
 		if (S.sheet.el.parentNode) { S.sheet.el.parentNode.removeChild(S.sheet.el); }
 		S.sheet = null;
 		document.body.classList.remove('hb-noscroll');
+		restoreFocus();
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -1348,63 +1415,83 @@
 			'<div class="hb-detail__sub">' + esc(t.sub || '') + '</div></div>' +
 			'<button class="hb-sheet__close" data-close="1" aria-label="Fermer">' + svg('close') + '</button>' +
 			'</div>';
-
 		if (t.kind === 'light') {
-			var bri = c.bri ? num(val(c.bri) ? val(c.bri).value : null) : null;
-			html += '<div class="hb-detail__row"><button class="hb-bigbtn' + (on ? ' is-primary' : '') +
-				'" data-act="toggle">' + svg('power') + '<span>' + (on ? 'Allumée' : 'Éteinte') +
-				'</span></button></div>';
-			if (c.briSet && c.bri) {
-				var bmin = num(c.briMin); if (bmin === null) { bmin = 0; }
-				var bmax = num(c.briMax); if (bmax === null) { bmax = 100; }
-				var bstep = num(c.briStep) || 1;
-				var b = bri === null ? bmin : Math.round(bri);
-				var bpct = briPct(t, b);
-				html += '<div class="hb-slider">' +
-					'<input type="range" min="' + bmin + '" max="' + bmax + '" step="' + bstep +
-					'" value="' + b + '" data-fill="' + bpct + '" aria-label="Luminosité">' +
-					'<span class="hb-slider__pct">' + bpct + ' %</span></div>' +
-					'<div class="hb-presets">' +
-					[20, 50, 75, 100].map(function (p) {
-						var v = Math.round(bmin + (bmax - bmin) * p / 100);
-						return '<button data-act="preset" data-value="' + v + '">' + p + ' %</button>';
-					}).join('') + '</div>';
-			}
+			html += detailLightHtml(t, c, on);
 		} else if (t.kind === 'thermostat') {
-			var temp = val(c.temp);
-			var setp = num(val(c.setpoint) ? val(c.setpoint).value : null);
-			html += '<div class="hb-detail__value">' + esc(temp ? temp.display : '—') +
-				'<small>' + esc((temp && temp.unit) || '°C') + '</small></div>';
-			if (c.setSetpoint) {
-				/* Consigne au curseur : la plage et le pas viennent de la
-				   configuration de la commande Jeedom, donc le serveur et
-				   l'interface parlent de la même grille. */
-				var smin = num(c.spMin), smax = num(c.spMax), sstep = num(c.spStep);
-				if (smin === null) { smin = 5; }
-				if (smax === null || smax <= smin) { smax = smin + 25; }
-				if (sstep === null || sstep <= 0) { sstep = 0.5; }
-				smax = alignedMax(smin, smax, sstep);
-				/* Consigne inconnue : le curseur se pose au minimum (position
-				   technique) mais l'affichage reste « — » — sinon on annonçait
-				   « 5 °C » comme une vraie consigne. */
-				var cur = (setp === null) ? smin : Math.min(smax, Math.max(smin, setp));
-				var spct = Math.round((cur - smin) / (smax - smin) * 100);
-				var sdec = (String(sstep).split('.')[1] || '').length;
-				html += '<div class="hb-setp">' +
-					'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, 1)) + '<small>°C</small></div>' +
-					'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
-					'" max="' + smax + '" step="' + sstep + '" value="' + cur + '" data-fill="' + spct +
-					'" aria-label="Consigne de température">' +
-					'<div class="hb-setp__ends"><span>' + fmt(smin, sdec) + '°</span><span>' + fmt(smax, sdec) + '°</span></div>' +
-					'</div>';
-			}
-			if (c.modes && c.modes.length) {
-				html += '<div class="hb-seg">' + c.modes.map(function (m) {
-					return '<button class="hb-seg__btn' + (modeIsActive(t, m) ? ' is-active' : '') +
-						'" data-act="mode" data-cmd="' + m.id + '">' + esc(modeLabel(m.name)) + '</button>';
+			html += detailThermostatHtml(t, c);
+		} else {
+			html += detailOtherHtml(t, c, on);
+		}
+		return html + '</div>';
+	}
+
+	/* Feuille de détail — lumière : interrupteur et curseur de luminosité. */
+	function detailLightHtml(t, c, on) {
+		var bri = c.bri ? num(val(c.bri) ? val(c.bri).value : null) : null;
+		var html = '<div class="hb-detail__row"><button class="hb-bigbtn' + (on ? ' is-primary' : '') +
+			'" data-act="toggle">' + svg('power') + '<span>' + (on ? 'Allumée' : 'Éteinte') +
+			'</span></button></div>';
+		if (c.briSet && c.bri) {
+			var bmin = num(c.briMin); if (bmin === null) { bmin = 0; }
+			var bmax = num(c.briMax); if (bmax === null) { bmax = 100; }
+			var bstep = num(c.briStep) || 1;
+			var b = bri === null ? bmin : Math.round(bri);
+			var bpct = briPct(t, b);
+			html += '<div class="hb-slider">' +
+				'<input type="range" min="' + bmin + '" max="' + bmax + '" step="' + bstep +
+				'" value="' + b + '" data-fill="' + bpct + '" aria-label="Luminosité">' +
+				'<span class="hb-slider__pct">' + bpct + ' %</span></div>' +
+				'<div class="hb-presets">' +
+				[20, 50, 75, 100].map(function (p) {
+					var v = Math.round(bmin + (bmax - bmin) * p / 100);
+					return '<button data-act="preset" data-value="' + v + '">' + p + ' %</button>';
 				}).join('') + '</div>';
-			}
-		} else if (t.kind === 'shutter') {
+		}
+		return html;
+	}
+
+	/* Feuille de détail — thermostat : température, consigne, modes. */
+	function detailThermostatHtml(t, c) {
+		var temp = val(c.temp);
+		var setp = num(val(c.setpoint) ? val(c.setpoint).value : null);
+		var html = '<div class="hb-detail__value">' + esc(temp ? temp.display : '—') +
+			'<small>' + esc((temp && temp.unit) || '°C') + '</small></div>';
+		if (c.setSetpoint) {
+			/* Consigne au curseur : la plage et le pas viennent de la
+			   configuration de la commande Jeedom, donc le serveur et
+			   l'interface parlent de la même grille. */
+			var smin = num(c.spMin), smax = num(c.spMax), sstep = num(c.spStep);
+			if (smin === null) { smin = 5; }
+			if (smax === null || smax <= smin) { smax = smin + 25; }
+			if (sstep === null || sstep <= 0) { sstep = 0.5; }
+			smax = alignedMax(smin, smax, sstep);
+			/* Consigne inconnue : le curseur se pose au minimum (position
+			   technique) mais l'affichage reste « — » — sinon on annonçait
+			   « 5 °C » comme une vraie consigne. */
+			var cur = (setp === null) ? smin : Math.min(smax, Math.max(smin, setp));
+			var spct = Math.round((cur - smin) / (smax - smin) * 100);
+			var sdec = (String(sstep).split('.')[1] || '').length;
+			html += '<div class="hb-setp">' +
+				'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, 1)) + '<small>°C</small></div>' +
+				'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
+				'" max="' + smax + '" step="' + sstep + '" value="' + cur + '" data-fill="' + spct +
+				'" aria-label="Consigne de température">' +
+				'<div class="hb-setp__ends"><span>' + fmt(smin, sdec) + '°</span><span>' + fmt(smax, sdec) + '°</span></div>' +
+				'</div>';
+		}
+		if (c.modes && c.modes.length) {
+			html += '<div class="hb-seg">' + c.modes.map(function (m) {
+				return '<button class="hb-seg__btn' + (modeIsActive(t, m) ? ' is-active' : '') +
+					'" data-act="mode" data-cmd="' + m.id + '">' + esc(modeLabel(m.name)) + '</button>';
+			}).join('') + '</div>';
+		}
+		return html;
+	}
+
+	/* Feuille de détail — volet, sonde, caméra, état sans On/Off, autre. */
+	function detailOtherHtml(t, c, on) {
+		var html = '';
+		if (t.kind === 'shutter') {
 			var st = tileState(t);
 			var pos = num(st ? st.value : null);
 			html += '<div class="hb-detail__value">' + (pos === null ? '—' : fmt(pos, 0)) +
@@ -1430,12 +1517,11 @@
 				'" data-act="toggle">' + svg('power') + '<span>' + (on ? 'Allumé' : 'Éteint') +
 				'</span></button></div>';
 		}
-
-		return html + '</div>';
+		return html;
 	}
-
 	function openDetail(t) {
 		closeSheet();
+		rememberFocus();
 		var el = document.createElement('div');
 		el.className = 'hb-sheet';
 		el.innerHTML = '<div class="hb-sheet__backdrop" data-close="1"></div>' +
@@ -1445,6 +1531,7 @@
 		applyFillVars(el);
 		S.sheet = { el: el, tile: t, kind: 'detail' };
 		document.body.classList.add('hb-noscroll');
+		focusDialog(el, '.hb-sheet__close');
 		el.addEventListener('click', detailClick);
 		el.addEventListener('input', detailInput);
 		el.addEventListener('change', detailChange);
@@ -1959,6 +2046,7 @@
 		document.addEventListener('keydown', function (e) {
 			if (e.key === 'Escape') { closeSheet(); }
 		});
+		document.addEventListener('keydown', trapTab, true);
 
 		/* Appui long (480 ms) => feuille de détail ; appui court => on/off */
 		var press = { timer: null, x: 0, y: 0, fired: false };

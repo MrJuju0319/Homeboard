@@ -1014,8 +1014,29 @@ class homeboard extends eqLogic {
 		if (!is_object($eq)) {
 			return $caps;
 		}
+		$h = self::capsContext($eq);
+		if ($_kind === 'light') {
+			return self::capsLight($h, $_cmd, $caps);
+		}
+		if ($_kind === 'thermostat') {
+			return self::capsThermostat($h, $_cmd, $caps);
+		}
+		if ($_kind === 'shutter') {
+			return self::capsShutter($h, $_cmd, $caps);
+		}
+		if ($_kind === 'switch') {
+			return self::capsSwitch($h, $_cmd, $caps);
+		}
+		$caps['state'] = (int) $_cmd->getId();
+		return $caps;
+	}
+
+	/* Contexte partagé par les capabilities : index des commandes de
+	   l'équipement par type générique, et utilitaires de recherche (type
+	   générique, nom d'action, identifiant, bornes réelles). */
+	private static function capsContext($_eq) {
 		$byGt = array();
-		foreach ($eq->getCmd() as $c) {
+		foreach ($_eq->getCmd() as $c) {
 			$gt = strtoupper((string) $c->getGeneric_type());
 			if ($gt === '') {
 				continue;
@@ -1037,8 +1058,8 @@ class homeboard extends eqLogic {
 		};
 		/* Repli quand l'équipement n'a pas de type générique sur ses actions
 		   (fréquent sur les virtuels) : on reconnaît le nom de la commande. */
-		$findByName = function ($patterns) use ($eq) {
-			foreach ($eq->getCmd() as $c) {
+		$findByName = function ($patterns) use ($_eq) {
+			foreach ($_eq->getCmd() as $c) {
 				if ($c->getType() !== 'action') {
 					continue;
 				}
@@ -1071,70 +1092,94 @@ class homeboard extends eqLogic {
 				(is_numeric($step) && (float) $step > 0) ? (float) $step : $defStep,
 			);
 		};
+		return array('byGt' => $byGt, 'find' => $find, 'findByName' => $findByName, 'id' => $id, 'rangeOf' => $rangeOf);
+	}
 
-		if ($_kind === 'light') {
-			$caps['state'] = $id($find(array('LIGHT_STATE'), 'info'));
-			$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action'));
-			$caps['off'] = $id($find(array('LIGHT_OFF'), 'action'));
-			$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action'));
-			if (empty($caps['on'])) {
-				$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
+	private static function capsLight($_h, $_cmd, $_caps) {
+		$caps = $_caps;
+		$find = $_h['find'];
+		$findByName = $_h['findByName'];
+		$id = $_h['id'];
+		$rangeOf = $_h['rangeOf'];
+		$caps['state'] = $id($find(array('LIGHT_STATE'), 'info'));
+		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action'));
+		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action'));
+		$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action'));
+		if (empty($caps['on'])) {
+			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
+		}
+		if (empty($caps['off'])) {
+			$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
+		}
+		$caps['bri'] = $id($find(array('LIGHT_BRIGHTNESS'), 'info'));
+		$caps['briSet'] = $id($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'));
+		$caps['colorSet'] = $id($find(array('LIGHT_SET_COLOR'), 'action'));
+		$rng = $rangeOf($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'), 0, 100, 1);
+		$caps['briMin'] = $rng[0];
+		$caps['briMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
+		$caps['briStep'] = $rng[2];
+		return $caps;
+	}
+
+	private static function capsThermostat($_h, $_cmd, $_caps) {
+		$caps = $_caps;
+		$find = $_h['find'];
+		$id = $_h['id'];
+		$rangeOf = $_h['rangeOf'];
+		$caps['state'] = $id($find(array('THERMOSTAT_STATE_NAME'), 'info'));
+		$caps['temp'] = $id($find(array('THERMOSTAT_TEMPERATURE'), 'info'));
+		$caps['setpoint'] = $id($find(array('THERMOSTAT_SETPOINT'), 'info'));
+		$caps['setSetpoint'] = $id($find(array('THERMOSTAT_SET_SETPOINT'), 'action'));
+		$rng = $rangeOf($find(array('THERMOSTAT_SET_SETPOINT'), 'action'), 5, 30, 0.5);
+		$caps['spMin'] = $rng[0];
+		/* Borne haute ramenée sur la grille du pas : sinon l'interface
+		   annonce une valeur que le curseur ne peut pas atteindre. */
+		$caps['spMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
+		$caps['spStep'] = $rng[2];
+		$modes = array();
+		foreach ($_h['byGt'] as $gt => $cmds) {
+			if ($gt !== 'THERMOSTAT_SET_MODE' && $gt !== 'MODE_SET_STATE') {
+				continue;
 			}
-			if (empty($caps['off'])) {
-				$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
-			}
-			$caps['bri'] = $id($find(array('LIGHT_BRIGHTNESS'), 'info'));
-			$caps['briSet'] = $id($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'));
-			$caps['colorSet'] = $id($find(array('LIGHT_SET_COLOR'), 'action'));
-			$rng = $rangeOf($find(array('LIGHT_SLIDER', 'LIGHT_SET_BRIGHTNESS'), 'action'), 0, 100, 1);
-			$caps['briMin'] = $rng[0];
-			$caps['briMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
-			$caps['briStep'] = $rng[2];
-		} elseif ($_kind === 'thermostat') {
-			$caps['state'] = $id($find(array('THERMOSTAT_STATE_NAME'), 'info'));
-			$caps['temp'] = $id($find(array('THERMOSTAT_TEMPERATURE'), 'info'));
-			$caps['setpoint'] = $id($find(array('THERMOSTAT_SETPOINT'), 'info'));
-			$caps['setSetpoint'] = $id($find(array('THERMOSTAT_SET_SETPOINT'), 'action'));
-			$rng = $rangeOf($find(array('THERMOSTAT_SET_SETPOINT'), 'action'), 5, 30, 0.5);
-			$caps['spMin'] = $rng[0];
-			/* Borne haute ramenée sur la grille du pas : sinon l'interface
-			   annonce une valeur que le curseur ne peut pas atteindre. */
-			$caps['spMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
-			$caps['spStep'] = $rng[2];
-			$modes = array();
-			foreach ($byGt as $gt => $cmds) {
-				if ($gt !== 'THERMOSTAT_SET_MODE' && $gt !== 'MODE_SET_STATE') {
+			foreach ($cmds as $c) {
+				if ($c->getType() !== 'action') {
 					continue;
 				}
-				foreach ($cmds as $c) {
-					if ($c->getType() !== 'action') {
-						continue;
-					}
-					$modes[] = array('id' => (int) $c->getId(), 'name' => (string) $c->getName());
-				}
+				$modes[] = array('id' => (int) $c->getId(), 'name' => (string) $c->getName());
 			}
-			$caps['modes'] = $modes;
-		} elseif ($_kind === 'shutter') {
-			$caps['state'] = $id($find(array('FLAP_STATE', 'SHUTTER_STATE'), 'info'));
-			$caps['up'] = $id($find(array('FLAP_UP'), 'action'));
-			$caps['down'] = $id($find(array('FLAP_DOWN'), 'action'));
-			$caps['stop'] = $id($find(array('FLAP_STOP'), 'action'));
-			$caps['slider'] = $id($find(array('FLAP_SLIDER'), 'action'));
-		} elseif ($_kind === 'switch') {
-			/* L'état d'une tuile switch doit être une commande d'information :
+		}
+		$caps['modes'] = $modes;
+		return $caps;
+	}
+
+	private static function capsShutter($_h, $_cmd, $_caps) {
+		$caps = $_caps;
+		$find = $_h['find'];
+		$id = $_h['id'];
+		$caps['state'] = $id($find(array('FLAP_STATE', 'SHUTTER_STATE'), 'info'));
+		$caps['up'] = $id($find(array('FLAP_UP'), 'action'));
+		$caps['down'] = $id($find(array('FLAP_DOWN'), 'action'));
+		$caps['stop'] = $id($find(array('FLAP_STOP'), 'action'));
+		$caps['slider'] = $id($find(array('FLAP_SLIDER'), 'action'));
+		return $caps;
+	}
+
+	private static function capsSwitch($_h, $_cmd, $_caps) {
+		$caps = $_caps;
+		$find = $_h['find'];
+		$findByName = $_h['findByName'];
+		$id = $_h['id'];
+		/* L'état d'une tuile switch doit être une commande d'information :
 		   assigner l'id d'une commande d'action ferait exécuter l'action à
 		   chaque lecture de valeur (stateOf → execCmd). */
-			$caps['state'] = ($_cmd->getType() === 'info') ? (int) $_cmd->getId() : null;
-			$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action'));
-			$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action'));
-			if (empty($caps['on'])) {
-				$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
-			}
-			if (empty($caps['off'])) {
-				$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
-			}
-		} else {
-			$caps['state'] = (int) $_cmd->getId();
+		$caps['state'] = ($_cmd->getType() === 'info') ? (int) $_cmd->getId() : null;
+		$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action'));
+		$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action'));
+		if (empty($caps['on'])) {
+			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
+		}
+		if (empty($caps['off'])) {
+			$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
 		}
 		return $caps;
 	}
