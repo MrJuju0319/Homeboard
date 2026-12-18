@@ -399,12 +399,6 @@
 		return parts.map(function (s) { return s.replace(/ /g, '\u00a0'); }).join(' · ');
 	}
 
-	/* Le sous-titre est injecté en HTML : sur un téléphone, « de moyenne » est
-	   masqué pour que la ligne tienne en deux rangées au lieu de trois. */
-	function summaryHtml() {
-		return esc(summary()).replace('\u00a0de\u00a0moyenne', ' <span class="hb-hide-sm">de\u00a0moyenne</span>');
-	}
-
 	/* ------------------------------------------------------------------ */
 	/*  Mode mur                                                           */
 	/* ------------------------------------------------------------------ */
@@ -638,7 +632,7 @@
 		/* Horloge d'abord, puis une seule rangée de boutons : sans ce regroupement
 		   les outils atterrissaient sur une ligne séparée sous la date. */
 		headEl.innerHTML = '<div class="hb-head__left"><h1 class="hb-head__title">' + esc(S.home.homeName) + '</h1>' +
-			'<p class="hb-head__sub" id="hb-summary">' + summaryHtml() + '</p></div>' +
+			'<p class="hb-head__sub" id="hb-summary">' + esc(summary()) + '</p></div>' +
 			'<div class="hb-head__right">' + clock +
 			'<div class="hb-head__tools">' + tools + install + cfg + exit + '</div></div>';
 		var sbtn = document.getElementById('hb-searchbtn');
@@ -1995,7 +1989,7 @@
 			});
 			status(true);
 			var sum = document.getElementById('hb-summary');
-			if (sum) { sum.innerHTML = summaryHtml(); }
+			if (sum) { sum.textContent = summary(); }
 			if (changed) { refreshTiles(); }
 			if (S.sheet && S.sheet.kind === 'detail') { refreshDetail(); }
 			if (wall.asleep) { wallPaint(); }
@@ -2118,7 +2112,7 @@
 			var d = document.getElementById('hb-date');
 			if (d) { d.textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); }
 			var sum = document.getElementById('hb-summary');
-			if (sum) { sum.innerHTML = summaryHtml(); }
+			if (sum) { sum.textContent = summary(); }
 		}, 20000);
 
 		window.addEventListener('beforeinstallprompt', function (e) {

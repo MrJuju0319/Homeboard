@@ -202,12 +202,48 @@ body.hb-standalone {
 		display: none;
 	}
 
+	/* Téléphone : le titre et les boutons sur une rangée, puis le sous-titre
+	   sur toute la largeur. Coincé à gauche des boutons il se coupait en deux
+	   lignes ; étalé il tient sur une seule et l'en-tête est plus court. */
 	.hb-head {
-		padding-bottom: 10px;
+		flex-wrap: wrap;
+		align-items: center;
+		row-gap: 8px;
+		padding: 14px var(--hb-pad) 12px;
 	}
 
-	.hb-hide-sm {
-		display: none;
+	.hb-head__left {
+		display: contents;
+	}
+
+	.hb-head__title {
+		order: 0;
+	}
+
+	.hb-head__right {
+		order: 1;
+	}
+
+	.hb-head__tools {
+		margin-top: 0;
+	}
+
+	.hb-head__sub {
+		order: 2;
+		flex: 1 0 100%;
+		margin-top: 0;
+	}
+
+	.hb-section + .hb-section {
+		margin-top: 20px;
+	}
+
+	.hb-tile__name {
+		font-size: 14px;
+	}
+
+	.hb-tile--sensor .hb-value {
+		font-size: 28px;
 	}
 }
 
@@ -983,6 +1019,7 @@ body.hb-standalone {
 	position: relative;
 	width: min(720px, 100%);
 	max-height: 88vh;
+	max-height: 88dvh;
 	overflow-y: auto;
 	background: #131315;
 	border: 1px solid var(--hb-line);
