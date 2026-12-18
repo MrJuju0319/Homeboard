@@ -812,9 +812,10 @@ $hbIcons = homeboard::iconList();
 					}
 					var html = '';
 					rows.forEach(function (r) {
-						html += '<div class="hb-search-item" data-id="' + r.id + '">' +
+						html += '<div class="hb-search-item" data-id="' + r.id + '" data-type="' + esc(r.type) +
+							'" data-kind="' + esc(r.kind || '') + '">' +
 							'<strong>' + esc(r.eq) + '</strong> — ' + esc(r.name) +
-							' <small>(' + esc(r.type) + ', ' + esc(r.generic_type || '—') + ')</small></div>';
+							' <small>(' + esc(r.type) + ', ' + esc(r.gt || '—') + ')</small></div>';
 					});
 					resultsEl.innerHTML = html;
 					resultsEl.style.display = '';
@@ -825,7 +826,22 @@ $hbIcons = homeboard::iconList();
 		resultsEl.addEventListener('click', function (e) {
 			var item = e.target.closest('.hb-search-item[data-id]');
 			if (!item) { return; }
-			HB.picked = { id: Number(item.getAttribute('data-id')), label: item.textContent.trim() };
+			HB.picked = {
+				id: Number(item.getAttribute('data-id')),
+				label: item.textContent.trim(),
+				type: item.getAttribute('data-type') || '',
+				kind: item.getAttribute('data-kind') || ''
+			};
+			/* Une commande d'action ne peut être qu'une tuile « Bouton » : on
+			   choisit le type tout de suite au lieu de laisser échouer l'ajout. */
+			if (HB.picked.type === 'action') {
+				var kindSel = document.getElementById('hb-tile-kind');
+				if (kindSel && kindSel.value !== 'button') {
+					for (var ki = 0; ki < kindSel.options.length; ki++) {
+						if (kindSel.options[ki].value === 'button') { kindSel.value = 'button'; break; }
+					}
+				}
+			}
 			pickedEl.innerHTML = '<i class="fas fa-check-circle text-success"></i> ' + esc(HB.picked.label) +
 				' <i class="fas fa-times cursor hb-unpick" title="{{Retirer}}"></i>';
 			pickedEl.style.display = '';
@@ -928,12 +944,12 @@ $hbIcons = homeboard::iconList();
 		var html = '';
 		(SCAN || []).forEach(function (r, i) {
 			if (room !== '*' && (r.room || r.object) !== room) { return; }
-			if (hide && r.imported) { return; }
+			if (hide && r.already) { return; }
 			html += '<tr data-i="' + i + '">' +
 				'<td class="text-center"><input type="checkbox" class="hb-scan-x" data-i="' + i + '"' +
-				(r.imported ? ' disabled' : ' checked') + '></td>' +
-				'<td>' + esc(r.eq) + '</td>' +
-				'<td>' + esc(r.name) + '<br><small class="text-muted">' + esc(r.generic_type || '—') + '</small></td>' +
+				(r.already ? ' disabled' : ' checked') + '></td>' +
+				'<td>' + esc(r.eq_name) + '</td>' +
+				'<td>' + esc(r.cmd_name) + '<br><small class="text-muted">' + esc(r.gt || '—') + '</small></td>' +
 				'<td>' + esc(r.room || r.object || '—') + '</td>' +
 				'<td><input type="text" class="form-control input-sm hb-scan-label" value="' + esc(r.label) + '"></td>' +
 				'<td><select class="form-control input-sm hb-scan-kind">' + kindOptions(r.kind) + '</select></td>' +

@@ -378,6 +378,13 @@ php tests/run.php --pure                 # logique pure, sans Jeedom (CI)
 sudo -u www-data php plugins/homeboard/tests/run.php   # sur l'hôte Jeedom
 ```
 
+La suite ne touche que les lignes qu'elle crée (tuiles, pièces, scénario de
+test supprimés par identifiant). Les essais de migration, eux, manipulent les
+noms de tables de production : ils ne tournent qu'avec `--destructive`, sont
+sautés par défaut, et refusent de s'exécuter si une table héritée est présente
+(sauvegarde réelle). Jamais sur une installation dont la migration n'est pas
+terminée. Le script refuse toute requête HTTP (CLI uniquement).
+
 Le second niveau vérifie les droits des tableaux (profil restreint créé puis
 supprimé pour la durée du test), les tableaux désactivés, les pièces masquées,
 les scénarios et les enregistrements en masse ; il crée puis supprime ses propres

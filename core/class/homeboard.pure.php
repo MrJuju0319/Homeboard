@@ -82,6 +82,19 @@ class homeboardPure {
 		return false;
 	}
 
+	/* Interprétation unique d'une valeur binaire : PHP et l'interface doivent
+	   lire « allumé » de la même façon (true, « on », 1, 0.3…). Le serveur
+	   envoie le résultat tout prêt dans la propriété « on » de chaque état. */
+	public static function binaryOn($_value) {
+		if (is_bool($_value)) {
+			return $_value;
+		}
+		if (is_numeric($_value)) {
+			return (float) $_value > 0.5;
+		}
+		return in_array(strtolower(trim((string) $_value)), array('1', 'on', 'true', 'yes'), true);
+	}
+
 	/* Libellé borné et nettoyé : la colonne accepte 191 caractères, MySQL
 	   tronquait le reste sans le dire. */
 	public static function normalizeLabel($_label) {
@@ -141,7 +154,11 @@ class homeboardPure {
 		if ($max <= $base) {
 			return round($max, 4);
 		}
-		return round($base + floor(($max - $base) / $step) * $step, 4);
+		/* +1e-9 : 0.3 / 0.1 vaut 2.9999999999999996 en binaire ; sans cette
+		   tolérance, floor() perdait le dernier cran et annonçait 0.2 au lieu
+		   de 0.3. */
+		$steps = floor(($max - $base) / $step + 1e-9);
+		return round($base + $steps * $step, 4);
 	}
 
 	/* Valeur d'un curseur ramenée dans les bornes et alignée sur le pas, côté
@@ -168,7 +185,7 @@ class homeboardPure {
 			$v = $base + round(($v - $base) / $step) * $step;
 			if ($max !== null && $v > $max) {
 				/* Dernier cran réellement dans les bornes. */
-				$v = $base + floor(($max - $base) / $step) * $step;
+				$v = $base + floor(($max - $base) / $step + 1e-9) * $step;
 			}
 			if ($min !== null && $v < $min) {
 				$v = $base + ceil(($min - $base) / $step) * $step;

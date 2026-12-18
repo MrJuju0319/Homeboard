@@ -9,7 +9,19 @@
  * existante ne peut être touchée même si un test s'arrête au milieu.
  */
 
+/* Une requête HTTP ne doit jamais atteindre ce script, même si Apache venait
+   à servir tests/ : il crée et supprime des données. */
+if (PHP_SAPI !== 'cli') {
+	http_response_code(403);
+	exit('Tests Homeboard : CLI uniquement');
+}
+
 $pure = in_array('--pure', $argv, true);
+/* Les essais de migration créent puis suppriment les noms de tables de
+   production (homeboard_board, homeboard_board_old). Ils ne tournent que sur
+   demande explicite, jamais par défaut, et refusent de s'exécuter si une
+   table héritée existe déjà (c'est alors une sauvegarde réelle). */
+$destructive = in_array('--destructive', $argv, true);
 $failed = 0;
 $passed = 0;
 $GLOBALS['hbTestIds'] = array('tile' => array(), 'room' => array(), 'scenario' => array(), 'board' => array(), 'user' => array());
@@ -129,6 +141,10 @@ echo "\n[5 bis] Borne haute alignée sur le pas\n";
 check('min 5, max 10, pas 3 → 8', homeboardPure::alignMax(5, 10, 3) === 8.0, (string) homeboardPure::alignMax(5, 10, 3));
 check('min 5, max 27, pas 0,5 → 27', homeboardPure::alignMax(5, 27, 0.5) === 27.0, (string) homeboardPure::alignMax(5, 27, 0.5));
 check('min 0, max 100, pas 1 → 100', homeboardPure::alignMax(0, 100, 1) === 100.0);
+check('min 0, max 0.3, pas 0.1 → 0.3 (binaire)', homeboardPure::alignMax(0, 0.3, 0.1) === 0.3, var_export(homeboardPure::alignMax(0, 0.3, 0.1), true));
+check('clampStep 0.3 pas 0.1 → 0.3 (binaire)', homeboardPure::clampStep(0.3, 0, 0.3, 0.1) === 0.3, var_export(homeboardPure::clampStep(0.3, 0, 0.3, 0.1), true));
+check('valeurs binaires : vrai', homeboardPure::binaryOn(true) === true && homeboardPure::binaryOn('on') === true && homeboardPure::binaryOn(1) === true);
+check('valeurs binaires : faux', homeboardPure::binaryOn(false) === false && homeboardPure::binaryOn('0') === false && homeboardPure::binaryOn(0.3) === false);
 check('min 10, max 25, pas 0,5 → 25', homeboardPure::alignMax(10, 25, 0.5) === 25.0);
 check('sans pas : borne inchangée', homeboardPure::alignMax(0, 254, '') === 254.0);
 check('max déjà aligné : inchangé', homeboardPure::alignMax(5, 8, 3) === 8.0);
@@ -505,75 +521,80 @@ try {
 	config::save('migratedEqLogic', 1, 'homeboard');
 }
 
-/* [15b] Erreur SQL sur la LECTURE de l'ancienne table (colonne manquante). */
-DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
-DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
-DB::getConnection()->exec('CREATE TABLE `homeboard_board` (
-	`id` int(11) NOT NULL AUTO_INCREMENT,
-	`name` varchar(191) NOT NULL,
-	PRIMARY KEY (`id`)
-) ENGINE=InnoDB');
-check('table héritée détectée', homeboard::legacyTableExists() === true);
-config::save('migratedEqLogic', 0, 'homeboard');
-check('table héritée sans marqueur : attente signalée', homeboard::legacyMigrationPending() === true);
-try {
-	$threw = throwsSomething(function () {
-		homeboard::migrateBoardsToEqLogic();
-	});
-	check('lecture en erreur : exception remontée', $threw);
-	check('lecture en erreur : marqueur NON posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 0);
-	check('lecture en erreur : table intacte', homeboard::legacyTableExists() === true);
-} finally {
+if (!$destructive) {
+	echo "  ...  migration destructive : sautée (--destructive pour l'exécuter)\n";
+} elseif (homeboard::legacyTableExists()) {
+	echo "  ...  table héritée présente : essais de migration REFUSÉS (sauvegarde réelle ?)\n";
+} else {
+	/* [15b] Erreur SQL sur la LECTURE de l'ancienne table (colonne manquante). */
 	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
-	config::save('migratedEqLogic', 1, 'homeboard');
-}
-
-/* [15c] Reprise après interruption : deux tableaux migrés, puis nouvelle
-   tentative comme si le renommage final n'avait pas eu lieu — aucun doublon. */
-$legacyDdl = 'CREATE TABLE `homeboard_board` (
-	`id` int(11) NOT NULL AUTO_INCREMENT,
-	`name` varchar(191) NOT NULL,
-	`slug` varchar(64) NOT NULL,
-	`pos` int(11) NOT NULL DEFAULT 0,
-	`isVisible` tinyint(1) NOT NULL DEFAULT 1,
-	`wallMode` tinyint(1) NOT NULL DEFAULT 0,
-	`wallDelay` int(11) NOT NULL DEFAULT 2,
-	`wallOled` tinyint(1) NOT NULL DEFAULT 0,
-	`wallWidgets` text,
-	PRIMARY KEY (`id`)
-) ENGINE=InnoDB';
-$legacyRows = "INSERT INTO `homeboard_board` (`name`,`slug`,`pos`) VALUES ('ZZ reprise A','zz-reprise-a',0),('ZZ reprise B','zz-reprise-b',1)";
-try {
 	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
-	DB::getConnection()->exec($legacyDdl);
-	DB::getConnection()->exec($legacyRows);
+	DB::getConnection()->exec('CREATE TABLE `homeboard_board` (
+		`id` int(11) NOT NULL AUTO_INCREMENT,
+		`name` varchar(191) NOT NULL,
+		PRIMARY KEY (`id`)
+	) ENGINE=InnoDB');
+	check('table héritée détectée', homeboard::legacyTableExists() === true);
 	config::save('migratedEqLogic', 0, 'homeboard');
-	homeboard::migrateBoardsToEqLogic();
-	check('migration : 2 tableaux convertis', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
-	check('migration : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
-	check('migration : ancienne table renommée', homeboard::legacyTableExists() === false);
-
-	/* Nouvelle tentative sans renommage final (interruption simulée). */
-	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
-	DB::getConnection()->exec($legacyDdl);
-	DB::getConnection()->exec($legacyRows);
-	config::save('migratedEqLogic', 0, 'homeboard');
-	homeboard::migrateBoardsToEqLogic();
-	check('reprise : aucun doublon', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
-	check('reprise : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
-} finally {
-	foreach (array('zz-reprise-a', 'zz-reprise-b') as $slug) {
-		$b = homeboard::board($slug);
-		if (is_array($b) && $b['slug'] === $slug) {
-			homeboard::deleteBoard((int) $b['id']);
-		}
+	check('table héritée sans marqueur : attente signalée', homeboard::legacyMigrationPending() === true);
+	try {
+		$threw = throwsSomething(function () {
+			homeboard::migrateBoardsToEqLogic();
+		});
+		check('lecture en erreur : exception remontée', $threw);
+		check('lecture en erreur : marqueur NON posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 0);
+		check('lecture en erreur : table intacte', homeboard::legacyTableExists() === true);
+	} finally {
+		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
+		config::save('migratedEqLogic', 1, 'homeboard');
 	}
-	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
-	DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
-	config::save('migratedEqLogic', 1, 'homeboard');
-}
 
-check('table de test supprimée', homeboard::legacyTableExists() === false);
+	/* [15c] Reprise après interruption : deux tableaux migrés, puis nouvelle
+	   tentative comme si le renommage final n'avait pas eu lieu — aucun doublon. */
+	$legacyDdl = 'CREATE TABLE `homeboard_board` (
+		`id` int(11) NOT NULL AUTO_INCREMENT,
+		`name` varchar(191) NOT NULL,
+		`slug` varchar(64) NOT NULL,
+		`pos` int(11) NOT NULL DEFAULT 0,
+		`isVisible` tinyint(1) NOT NULL DEFAULT 1,
+		`wallMode` tinyint(1) NOT NULL DEFAULT 0,
+		`wallDelay` int(11) NOT NULL DEFAULT 2,
+		`wallOled` tinyint(1) NOT NULL DEFAULT 0,
+		`wallWidgets` text,
+		PRIMARY KEY (`id`)
+	) ENGINE=InnoDB';
+	$legacyRows = "INSERT INTO `homeboard_board` (`name`,`slug`,`pos`) VALUES ('ZZ reprise A','zz-reprise-a',0),('ZZ reprise B','zz-reprise-b',1)";
+	try {
+		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
+		DB::getConnection()->exec($legacyDdl);
+		DB::getConnection()->exec($legacyRows);
+		config::save('migratedEqLogic', 0, 'homeboard');
+		homeboard::migrateBoardsToEqLogic();
+		check('migration : 2 tableaux convertis', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
+		check('migration : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
+		check('migration : ancienne table renommée', homeboard::legacyTableExists() === false);
+
+		/* Nouvelle tentative sans renommage final (interruption simulée). */
+		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
+		DB::getConnection()->exec($legacyDdl);
+		DB::getConnection()->exec($legacyRows);
+		config::save('migratedEqLogic', 0, 'homeboard');
+		homeboard::migrateBoardsToEqLogic();
+		check('reprise : aucun doublon', count(homeboard::boards()) === 3, (string) count(homeboard::boards()));
+		check('reprise : marqueur posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 1);
+	} finally {
+		foreach (array('zz-reprise-a', 'zz-reprise-b') as $slug) {
+			$b = homeboard::board($slug);
+			if (is_array($b) && $b['slug'] === $slug) {
+				homeboard::deleteBoard((int) $b['id']);
+			}
+		}
+		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board`');
+		DB::getConnection()->exec('DROP TABLE IF EXISTS `homeboard_board_old`');
+		config::save('migratedEqLogic', 1, 'homeboard');
+	}
+}
+if ($destructive) { check('table de test supprimée', homeboard::legacyTableExists() === false); }
 check('installation revenue à l état normal', count(homeboard::boards()) === 1, (string) count(homeboard::boards()));
 
 echo "\n$passed test(s) passé(s), $failed échec(s)\n";

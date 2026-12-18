@@ -55,7 +55,8 @@ try {
 	/* Tableau de bord courant : le paramètre « b » (slug ou identifiant) décide
 	   du périmètre de lecture ET d'écriture. Absent ou inconnu, on retombe sur
 	   le tableau par défaut. */
-	homeboard::useBoard(init('b', init('board', '')));
+	$hbRef = (string) init('b', init('board', ''));
+	homeboard::useBoard($hbRef);
 
 	/* Défense CSRF complémentaire : Jeedom 4.4+ n'expose plus de jeton CSRF
 	   (ajax::getToken() renvoie ''), on s'appuie donc sur POST + même origine.
@@ -65,6 +66,13 @@ try {
 	   une écriture acceptée à tort ne se rattrape pas. */
 	$writeActions = array('exec', 'runScenario', 'saveSettings', 'saveRoom', 'deleteRoom', 'saveTile',
 		'saveTiles', 'deleteTile', 'import');
+
+	/* Une référence de tableau inconnue sur une écriture est une erreur, pas un
+	   repli : sinon une page laissée ouverte sur un tableau supprimé écrirait
+	   dans le tableau par défaut. La lecture garde son repli documenté. */
+	if (in_array($action, $writeActions, true) && $hbRef !== '' && !homeboard::boardExists($hbRef)) {
+		throw new Exception('Tableau de bord introuvable : ' . $hbRef);
+	}
 	if (in_array($action, $writeActions, true)) {
 		$site = isset($_SERVER['HTTP_SEC_FETCH_SITE']) ? $_SERVER['HTTP_SEC_FETCH_SITE'] : '';
 		$origin = isset($_SERVER['HTTP_ORIGIN']) ? $_SERVER['HTTP_ORIGIN'] : '';
@@ -201,8 +209,6 @@ try {
 		default:
 			throw new Exception('Méthode inconnue : ' . $action);
 	}
-} catch (Exception $e) {
-	ajax::error(displayException($e), $e->getCode());
 } catch (Throwable $e) {
 	ajax::error(displayException($e), $e->getCode());
 }

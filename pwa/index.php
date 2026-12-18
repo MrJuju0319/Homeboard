@@ -33,6 +33,7 @@ if (isset($_GET['b']) && $_GET['b'] !== '') {
 		$boardSlug = (string) $hbBoard['slug'];
 	}
 }
+$manifestHref = './manifest.php' . ($boardSlug !== '' ? '?b=' . rawurlencode($boardSlug) : '');
 ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -45,7 +46,7 @@ if (isset($_GET['b']) && $_GET['b'] !== '') {
 	<meta name="mobile-web-app-capable" content="yes">
 	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 	<meta name="apple-mobile-web-app-title" content="<?php echo htmlspecialchars($homeName); ?>">
-	<link rel="manifest" href="./manifest.php">
+	<link rel="manifest" href="<?php echo htmlspecialchars($manifestHref); ?>">
 	<link rel="apple-touch-icon" href="./icons/icon-192.png">
 	<link rel="icon" href="./icons/icon-192.png">
 	<link rel="stylesheet" href="../../../core/php/getResource.php?file=plugins/homeboard/desktop/css/homeboard.css&v=<?php echo $cssVer; ?>">

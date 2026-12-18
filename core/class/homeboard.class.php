@@ -76,13 +76,9 @@ class homeboard extends eqLogic {
 	   homeboard_tile.board_id devient eq_id. La table d'origine est renommée
 	   (jamais supprimée) le temps de vérifier la bascule. */
 	public static function ensureSchema() {
-		try {
-			$cols = DB::Prepare('SHOW COLUMNS FROM homeboard_tile', array(), DB::FETCH_TYPE_ALL);
-		} catch (Exception $e) {
-			return;
-		} catch (Throwable $e) {
-			return;
-		}
+		/* Une lecture de schéma en échec ne doit pas passer pour un schéma à jour :
+		   l'installation ou la mise à jour s'arrête et Jeedom le signale. */
+		$cols = DB::Prepare('SHOW COLUMNS FROM homeboard_tile', array(), DB::FETCH_TYPE_ALL);
 		$have = array();
 		foreach ((array) $cols as $c) {
 			if (isset($c['Field'])) {
@@ -105,10 +101,14 @@ class homeboard extends eqLogic {
 		}
 		try {
 			self::migrateBoardsToEqLogic();
-		} catch (Exception $e) {
-			log::add(self::PLUGIN_ID, 'error', 'Migration des tableaux : ' . $e->getMessage());
 		} catch (Throwable $e) {
 			log::add(self::PLUGIN_ID, 'error', 'Migration des tableaux : ' . $e->getMessage());
+			/* Ne jamais enchaîner sur un tableau neuf quand la table héritée est
+			   toujours là : on aurait un « Maison » vide à côté de données non
+				migrées. L'erreur remonte pour que la mise à jour échoue franchement. */
+			if (self::legacyTableExists()) {
+				throw new Exception('Migration des tableaux interrompue : ' . $e->getMessage());
+			}
 		}
 		self::ensureFirstBoard();
 	}
@@ -207,9 +207,31 @@ class homeboard extends eqLogic {
 			$eq->save();
 			$map[(int) $row['id']] = (int) $eq->getId();
 		}
+		/* Réaffectation sans collision : passer par un identifiant temporaire
+		   négatif. Deux mises à jour directes (1→2 puis 2→3) fusionneraient les
+		   tuiles des deux tableaux, la première ligne étant reprise par la
+		   seconde. Les identifiants d'équipement sont strictement positifs, le
+		   temporaire négatif ne peut donc rencontrer personne. */
+		$moves = array();
 		foreach ($map as $oldId => $newId) {
-			if ($oldId !== $newId) {
-				DB::Prepare('UPDATE homeboard_tile SET eq_id = ? WHERE eq_id = ?', array($newId, $oldId));
+			if ((int) $oldId !== (int) $newId) {
+				$moves[(int) $oldId] = (int) $newId;
+			}
+		}
+		if (count($moves)) {
+			$pdo = DB::getConnection();
+			$pdo->beginTransaction();
+			try {
+				foreach (array_keys($moves) as $oldId) {
+					DB::Prepare('UPDATE homeboard_tile SET eq_id = ? WHERE eq_id = ?', array(-$oldId, $oldId));
+				}
+				foreach ($moves as $oldId => $newId) {
+					DB::Prepare('UPDATE homeboard_tile SET eq_id = ? WHERE eq_id = ?', array($newId, -$oldId));
+				}
+				$pdo->commit();
+			} catch (Throwable $e) {
+				$pdo->rollBack();
+				throw $e;
 			}
 		}
 		/* Renommage en dernier : la table reste la sauvegarde de la migration. */
@@ -354,6 +376,26 @@ class homeboard extends eqLogic {
 		if (!$eq->hasRight('r')) {
 			throw new Exception('Accès non autorisé à ce tableau de bord (' . $_where . ')');
 		}
+		/* Tableau désactivé dans Jeedom : plus de lecture, plus d'exécution.
+		   L'administration garde son propre chemin et peut toujours le modifier. */
+		if ((int) $eq->getIsEnable() !== 1) {
+			throw new Exception('Ce tableau de bord est désactivé dans Jeedom');
+		}
+	}
+
+	/* Une référence fournie (identifiant ou slug) désigne-t-elle un tableau
+	   existant ? Sert aux écritures : une référence inconnue ne doit jamais
+	   retomber silencieusement sur le tableau par défaut. */
+	public static function boardExists($_ref) {
+		if ($_ref === null || $_ref === '') {
+			return false;
+		}
+		foreach (self::boards() as $b) {
+			if (is_numeric($_ref) ? ((int) $b['id'] === (int) $_ref) : ($b['slug'] === (string) $_ref)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/* Résout un tableau par identifiant d'équipement ou par slug. Sans
@@ -452,6 +494,14 @@ class homeboard extends eqLogic {
 	   poser un tableau entier. */
 	private static function forgetBoards() {
 		homeboardState::$boardsCache = null;
+	}
+
+	/* Les listes de tuiles accessibles et de commandes autorisées sont des
+	   caches statiques par tableau : après une mutation (tuile, pièce, tableau)
+	   elles sont périmées et doivent être recalculées au prochain appel. */
+	private static function forgetCaches() {
+		homeboardState::$tilesCache = array();
+		homeboardState::$actionsCache = array();
 	}
 
 	private static function setConfigurationArray($_eq, $_conf) {
@@ -691,6 +741,7 @@ class homeboard extends eqLogic {
 				array($name, $icon, $pos, $visible));
 			$id = (int) DB::getLastInsertId();
 		}
+		self::forgetCaches();
 		return $id;
 	}
 
@@ -709,6 +760,7 @@ class homeboard extends eqLogic {
 			$db->rollBack();
 			throw $e;
 		}
+		self::forgetCaches();
 	}
 
 	/* ============================================================
@@ -794,6 +846,7 @@ class homeboard extends eqLogic {
 				array(self::boardId(), $roomId, $cmdId, $scenarioId, $label, $kind, $icon, $size, $fav, $pos));
 			$id = (int) DB::getLastInsertId();
 		}
+		self::forgetCaches();
 		return $id;
 	}
 
@@ -815,6 +868,7 @@ class homeboard extends eqLogic {
 	public static function deleteTile($_id) {
 		self::assertTileInBoard($_id);
 		DB::Prepare('DELETE FROM homeboard_tile WHERE id = ?', array((int) $_id));
+		self::forgetCaches();
 	}
 
 	/* Types de tuile autorisés : la valeur est écrite dans un attribut class
@@ -1038,14 +1092,9 @@ class homeboard extends eqLogic {
 		}
 		$sub = $_cmd->getSubType();
 		if ($sub === 'binary') {
-			/* execCmd() peut renvoyer '1', 1, 1.0 ou true selon le plugin. */
-			if (is_bool($_value)) {
-				$on = $_value;
-			} elseif (is_numeric($_value)) {
-				$on = (float) $_value > 0.5;
-			} else {
-				$on = in_array(strtolower(trim((string) $_value)), array('1', 'on', 'true', 'yes'), true);
-			}
+			/* execCmd() peut renvoyer '1', 1, 1.0 ou true selon le plugin : une
+			   seule règle, partagée avec l'interface. */
+			$on = homeboardPure::binaryOn($_value);
 			/* Le libellé dépend de la nature du capteur : une ouverture
 			   « Allumé » n'a aucun sens. */
 			$gt = strtoupper(trim((string) $_cmd->getGeneric_type()));
@@ -1081,6 +1130,9 @@ class homeboard extends eqLogic {
 			'value' => $value,
 			'display' => self::formatValue($_cmd, $value),
 			'unit' => (string) $_cmd->getUnite(),
+			/* État binaire normalisé, ou null pour une grandeur numérique :
+			   l'interface n'a plus à réinterpréter « on », « true » ou 0.3. */
+			'on' => ($_cmd->getSubType() === 'binary') ? homeboardPure::binaryOn($value) : null,
 		);
 	}
 
@@ -1479,8 +1531,15 @@ class homeboard extends eqLogic {
 			}
 			return null;
 		}
-		/* On ne trace que des grandeurs numériques ou binaires, et on préfère
-		   la mesure la plus parlante (température, puissance, luminosité). */
+		/* La commande de la tuile elle-même d'abord : une tuile « Humidité »
+		   doit tracer l'humidité, pas la température de la même sonde que la
+		   liste de préférences plaçait devant. */
+		if ($_stateCmd->getIsHistorized() == 1 &&
+			in_array($_stateCmd->getSubType(), array('numeric', 'binary'), true)) {
+			return $_stateCmd;
+		}
+		/* Sinon, pour un appareil composite, on trace la mesure la plus parlante
+		   (température, puissance, luminosité). */
 		$pref = array('THERMOSTAT_TEMPERATURE', 'TEMPERATURE', 'POWER', 'CONSUMPTION',
 			'LIGHT_BRIGHTNESS', 'HUMIDITY', 'ENERGY_TOTAL', 'VOLTAGE', 'BRIGHTNESS',
 			'LIGHT_STATE', 'ENERGY_STATE', 'PRESENCE', 'OPENING', 'BATTERY');
@@ -1624,6 +1683,7 @@ class homeboard extends eqLogic {
 				'value' => $value,
 				'display' => self::formatValue($cmd, $value),
 				'unit' => (string) $cmd->getUnite(),
+				'on' => ($cmd->getSubType() === 'binary') ? homeboardPure::binaryOn($value) : null,
 				'ts' => $stamp,
 				/* Mesure d'ambiance (température, humidité…) : elle est censée
 				   arriver régulièrement, donc une valeur ancienne est anormale.
@@ -1651,7 +1711,7 @@ class homeboard extends eqLogic {
 		}
 		$keys = array('on', 'off', 'toggle', 'briSet', 'colorSet', 'setSetpoint', 'up', 'down', 'stop', 'slider');
 		$out = array();
-		foreach (self::accessibleTiles() as $row) {
+		foreach (self::accessibleTiles($_reload) as $row) {
 			$kind = self::validKind(isset($row['kind']) ? $row['kind'] : 'auto');
 			if ($kind === 'scene') {
 				continue;
@@ -1719,12 +1779,27 @@ class homeboard extends eqLogic {
 		if (is_object($eq) && method_exists($eq, 'hasRight') && !$eq->hasRight('x')) {
 			throw new Exception('401 Unauthorized');
 		}
+		/* Protections natives de Jeedom : une commande qui exige une confirmation
+		   ou un code d'accès n'est pas exécutable sans interface pour les demander.
+		   Le point d'entrée cmd.ajax du cœur les contrôle, execCmd() non : on
+		   refuse explicitement plutôt que de passer outre. */
+		if ($cmd->getConfiguration('actionConfirm') == 1) {
+			throw new Exception('Commande protégée par une confirmation dans Jeedom : à exécuter depuis Jeedom');
+		}
+		if (trim((string) $cmd->getConfiguration('actionCodeAccess')) !== '') {
+			throw new Exception('Commande protégée par un code d\'accès : à exécuter depuis Jeedom');
+		}
+		$sub = $cmd->getSubType();
+		/* Une commande qui attend une valeur ne s'exécute pas sans elle : un
+		   appel vide produirait une erreur sporadique ou rien du tout. */
+		if (($_value === null || $_value === '') && in_array($sub, array('slider', 'color', 'select', 'message'), true)) {
+			throw new Exception('Valeur manquante pour cette commande');
+		}
 		if ($_value === null || $_value === '') {
 			$cmd->execCmd();
 		} else {
 			/* Validation de la valeur selon le sous-type avant exécution :
 			   une valeur hors bornes ou hors liste est refusée côté serveur. */
-			$sub = $cmd->getSubType();
 			if ($sub === 'slider') {
 				if (!is_numeric($_value)) {
 					throw new Exception('Valeur non numérique');

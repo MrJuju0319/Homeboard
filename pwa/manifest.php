@@ -15,6 +15,21 @@ if (isConnect()) {
 	}
 }
 
+/* Manifeste lié au tableau demandé : sans cela, une PWA installée depuis
+   « Mur du salon?b=mur » redémarrait toujours sur le tableau par défaut.
+   (Plusieurs installations qui partagent le même start_url peuvent aussi être
+   prises l'une pour l'autre par le navigateur.) */
+$startUrl = './index.php';
+$appId = './index.php';
+if (!empty($_GET['b'])) {
+	$hbBoard = homeboard::board((string) $_GET['b']);
+	if (is_array($hbBoard) && !empty($hbBoard['slug'])) {
+		$ref = rawurlencode((string) $hbBoard['slug']);
+		$startUrl = './index.php?b=' . $ref;
+		$appId = './index.php?b=' . $ref;
+	}
+}
+
 header('Content-Type: application/manifest+json; charset=utf-8');
 header('Cache-Control: no-cache, must-revalidate');
 
@@ -23,7 +38,8 @@ echo json_encode(array(
 	'short_name' => $name,
 	'description' => 'Tableau de bord domotique Jeedom',
 	'lang' => 'fr',
-	'start_url' => './index.php',
+	'id' => $appId,
+	'start_url' => $startUrl,
 	'scope' => './',
 	'display' => 'standalone',
 	'display_override' => array('standalone', 'minimal-ui'),

@@ -126,7 +126,6 @@
 		var done = function () { if (timer) { clearTimeout(timer); timer = null; } };
 		return fetch(url, opts)
 			.then(function (r) {
-				done();
 				if (r.status === 401 || r.status === 403) {
 					var e1 = new Error('Session expirée ou droits insuffisants — recharge la page');
 					e1.session = true;
@@ -141,9 +140,10 @@
 					e2.session = true;
 					throw e2;
 				}
-				return r.json();
+				return r.json().then(null, function (e) { done(); throw e; });
 			})
 			.then(function (j) {
+				done();
 				if (!j || j.state !== 'ok') { throw new Error((j && j.result) ? j.result : 'Erreur API'); }
 				return j.result;
 			}, function (e) {
@@ -227,9 +227,22 @@
 		return v || t.state || null;
 	}
 
+	/* Pourcentage de luminosité sur la plage réelle de la commande (0–254 sur
+	   certains variateurs) : la tuile et la feuille affichent le même chiffre. */
+	function briPct(t, value) {
+		var c = (t && t.caps) || {};
+		var bmin = num(c.briMin); if (bmin === null) { bmin = 0; }
+		var bmax = num(c.briMax); if (bmax === null) { bmax = 100; }
+		if (bmax <= bmin) { return 0; }
+		return Math.max(0, Math.min(100, Math.round((Number(value) - bmin) / (bmax - bmin) * 100)));
+	}
+
 	function isOn(t) {
 		if (t.kind === 'light' || t.kind === 'switch' || t.kind === 'shutter') {
 			var st = tileState(t);
+			/* Booléen normalisé par le serveur (true, « on », 1, 0.3…) : même
+			   lecture que le libellé affiché. */
+			if (st && typeof st.on === 'boolean') { return st.on; }
 			var n = num(st ? st.value : null);
 			return n !== null && n > 0;
 		}
@@ -363,20 +376,34 @@
 	}
 
 	function summary() {
-		var lightsOn = 0, lights = 0, others = 0, temps = [];
+		var lightsOn = 0, lights = 0, others = 0, temps = [], seenTemp = {};
+		var addTemp = function (id, v) {
+			var n = num(v);
+			if (n === null) { return; }
+			/* Une sonde peut alimenter deux tuiles (thermostat + température) :
+			   elle ne compte qu'une fois dans la moyenne. */
+			var key = id ? 'c' + id : 'v' + n;
+			if (seenTemp[key]) { return; }
+			seenTemp[key] = 1;
+			temps.push(n);
+		};
 		S.rooms.forEach(function (r) {
 			r.tiles.forEach(function (t) {
+				var c = t.caps || {};
 				if (t.kind === 'light') {
 					lights++;
 					if (isOn(t)) { lightsOn++; }
 				} else if (t.kind === 'switch' && isOn(t)) {
 					others++;
 				} else if (t.kind === 'sensor' && /°\s*c/i.test(String(t.state.unit || ''))) {
-					var n = num(tileState(t) ? tileState(t).value : null);
-					if (n !== null) { temps.push(n); }
-				} else if (t.kind === 'thermostat' && t.extra && t.extra.temp) {
-					var nt = num(t.extra.temp.value);
-					if (nt !== null) { temps.push(nt); }
+					var st = tileState(t);
+					addTemp(c.state || (t.state && t.state.id), st ? st.value : null);
+				} else if (t.kind === 'thermostat' && (c.temp || t.extra)) {
+					/* La valeur courante d'abord : t.extra.temp n'est que la
+					   photographie du chargement initial, le polling ne la met pas
+					   à jour. */
+					var cur = val(c.temp) || (t.extra && t.extra.temp);
+					addTemp(c.temp || (cur && cur.id), cur ? cur.value : null);
 				}
 			});
 		});
@@ -485,6 +512,10 @@
 	}
 
 	function wallSleep() {
+		/* Les interfaces transitoires passent au-dessus du voile : on les ferme
+		   avant de dormir (seul un toast éventuel reste, et disparaît seul). */
+		if (S.sheet) { closeSheet(); }
+		closeSearch();
 		if (!wall.el) {
 			wall.el = document.createElement('div');
 			wall.el.className = 'hb-sleep';
@@ -661,9 +692,10 @@
 		ids.forEach(function (id) {
 			var v = val(id);
 			/* Sur les mesures, l'âge affiché change même quand la valeur ne
-			   bouge pas : il entre donc dans la signature. */
-			var age = (id && v && t.kind === 'sensor' && v.ts) ? Math.floor(Number(v.ts) / 60) : '';
-			parts.push(id ? (v ? String(v.value) + (age === '' ? '' : '@' + age) : '') : '');
+			   bouge pas — y compris le passage à « périmé » : les deux entrent
+			   dans la signature, sinon une sonde muette ne se met jamais à jour. */
+			var age = (id && v && t.kind === 'sensor') ? '@' + ageLabel(v) + (isStale(v) ? '!' : '') : '';
+			parts.push(id ? (v ? String(v.value) + age : '') : '');
 		});
 		return t.kind + '|' + (isOn(t) ? 1 : 0) + '|' + parts.join('/');
 	}
@@ -722,7 +754,7 @@
 			var sub = '';
 			if (t.kind === 'light') {
 				var bri = val(t.caps && t.caps.bri);
-				if (bri && num(bri.value) !== null && on) { badge = fmt(num(bri.value), 0) + ' %'; }
+				if (bri && num(bri.value) !== null && on) { badge = briPct(t, num(bri.value)) + ' %'; }
 				sub = on ? 'Allumée' : 'Éteinte';
 			} else if (t.kind === 'shutter') {
 				var n = num(st2 ? st2.value : null);
@@ -929,18 +961,25 @@
 		cards.forEach(function (c) { wrap.appendChild(c); });
 	}
 
+	function paintSpark(ch, h) {
+		var box = sectionsEl.querySelector('[data-spark="' + ch.cmd_id + '"]');
+		if (box) { box.innerHTML = sparkline(h.points); }
+		var st = sectionsEl.querySelector('[data-stats="' + ch.cmd_id + '"]');
+		if (st && h.min !== null) {
+			st.textContent = 'min ' + fmt(h.min, undefined) + ' · moy ' + fmt(h.avg, undefined) +
+				' · max ' + fmt(h.max, undefined) + (ch.unit ? ' ' + ch.unit : '');
+		}
+	}
+
 	function loadSparks() {
 		S.charts.forEach(function (ch) {
-			if (S.sparks[ch.cmd_id]) { return; }
+			/* Le cache survit à la reconstruction de la vue Graphiques : on
+			   redessine donc toujours depuis lui, au lieu de sortir dès qu'il
+			   existe (les mini-courbes disparaissaient à la 2e ouverture). */
+			if (S.sparks[ch.cmd_id]) { paintSpark(ch, S.sparks[ch.cmd_id]); return; }
 			api({ action: 'history', cmd_id: ch.cmd_id, period: 'day' }).then(function (h) {
 				S.sparks[ch.cmd_id] = h;
-				var box = sectionsEl.querySelector('[data-spark="' + ch.cmd_id + '"]');
-				if (box) { box.innerHTML = sparkline(h.points); }
-				var st = sectionsEl.querySelector('[data-stats="' + ch.cmd_id + '"]');
-				if (st && h.min !== null) {
-					st.textContent = 'min ' + fmt(h.min, undefined) + ' · moy ' + fmt(h.avg, undefined) +
-						' · max ' + fmt(h.max, undefined) + (ch.unit ? ' ' + ch.unit : '');
-				}
+				paintSpark(ch, h);
 				sortChartCards();
 			}).catch(function () {});
 		});
@@ -1220,13 +1259,17 @@
 
 	function renderSheetChart() {
 		if (!S.sheet) { return; }
-		var ch = S.sheet.ch;
-		var box = S.sheet.el.querySelector('[data-chart]');
+		var sheet = S.sheet;
+		var ch = sheet.ch;
+		var box = sheet.el.querySelector('[data-chart]');
+		/* Chaque demande porte un numéro : une réponse tardive d'une période
+		   ou d'une autre feuille ne doit pas écraser l'affichage courant. */
+		var seq = (sheet.reqSeq = (sheet.reqSeq || 0) + 1);
 		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
-		api({ action: 'history', cmd_id: ch.cmd_id, period: S.sheet.period }).then(function (h) {
-			if (!S.sheet) { return; }
+		api({ action: 'history', cmd_id: ch.cmd_id, period: sheet.period }).then(function (h) {
+			if (S.sheet !== sheet || sheet.reqSeq !== seq) { return; }
 			box.innerHTML = bigChart(h.points);
-			var st = S.sheet.el.querySelector('[data-stats]');
+			var st = sheet.el.querySelector('[data-stats]');
 			if (h.min === null) {
 				st.textContent = 'Aucune donnée sur cette période.';
 			} else {
@@ -1235,11 +1278,12 @@
 					'<span><b>' + fmt(h.max, undefined) + '</b> max</span>' +
 					'<span><b>' + fmt(h.last, undefined) + '</b> dernier</span>';
 			}
-			var v = S.sheet.el.querySelector('[data-value]');
+			var v = sheet.el.querySelector('[data-value]');
 			var last = h.last !== null ? h.last : num(ch.value);
 			v.innerHTML = (last === null ? '—' : fmt(last, undefined)) +
 				(h.unit ? '<small>' + esc(h.unit) + '</small>' : '');
 		}).catch(function (e) {
+			if (S.sheet !== sheet || sheet.reqSeq !== seq) { return; }
 			box.innerHTML = '<div class="hb-chart-empty">' + esc(e.message) + '</div>';
 		});
 	}
@@ -1276,7 +1320,7 @@
 				var bmax = num(c.briMax); if (bmax === null) { bmax = 100; }
 				var bstep = num(c.briStep) || 1;
 				var b = bri === null ? bmin : Math.round(bri);
-				var bpct = bmax > bmin ? Math.round((b - bmin) / (bmax - bmin) * 100) : 0;
+				var bpct = briPct(t, b);
 				html += '<div class="hb-slider">' +
 					'<input type="range" min="' + bmin + '" max="' + bmax + '" step="' + bstep +
 					'" value="' + b + '" data-fill="' + bpct + '" aria-label="Luminosité">' +
@@ -1489,7 +1533,7 @@
 			setTimeout(refreshDetail, 600);
 			return;
 		}
-		if (!t.caps.briSet) { return; }
+		if (!t.caps.briSet || !canAct(t)) { return; }
 		haptic();
 		exec(t.caps.briSet, e.target.value, { id: t.caps.bri, value: e.target.value });
 		setTimeout(refreshDetail, 600);
@@ -1646,6 +1690,9 @@
 		return api({ action: 'exec', cmd_id: cmdId, value: value === null || value === undefined ? '' : value }, 'POST')
 			.then(function () { setTimeout(poll, 250); })
 			.catch(function (e) {
+				/* La valeur optimiste ne doit pas rester affichée huit secondes :
+				   on retire l'attente et la relecture remet l'état réel. */
+				if (optimistic && S.pending[optimistic.id]) { delete S.pending[optimistic.id]; }
 				toast('Échec : ' + e.message);
 				poll();
 			});
@@ -2119,6 +2166,10 @@
 		});
 
 		setInterval(function () {
+			/* L'âge et l'état « périmé » dépendent du temps, pas seulement des
+			   valeurs : un redessin régulier les met à jour même sans nouvelle
+			   mesure (sonde muette). */
+			if (!S.dragging && S.active !== 'charts') { refreshTiles(); }
 			var c = document.getElementById('hb-clock');
 			if (!c) { return; }
 			var now = new Date();

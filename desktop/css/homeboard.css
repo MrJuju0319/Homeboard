@@ -1439,7 +1439,9 @@ body.hb-standalone {
 .hb-sleep {
 	position: fixed;
 	inset: 0;
-	z-index: 90;
+	/* Au-dessus des feuilles (9000) et de la recherche (9100) : une feuille
+	   laissée ouverte ne doit pas rester visible au-dessus du voile noir. */
+	z-index: 9500;
 	display: none;
 	flex-direction: column;
 	align-items: center;
