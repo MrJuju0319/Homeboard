@@ -1044,6 +1044,10 @@
 			var el = card.querySelector('.hb-chartcard__value');
 			if (!el) { return; }
 			var live = val(ch.cmd_id);
+			if (live && live.unavailable) {
+				el.textContent = 'Indisponible';
+				return;
+			}
 			var v = num(live ? live.value : ch.value);
 			el.innerHTML = (v === null ? '—' : esc(fmt(v, undefined))) +
 				(ch.unit ? ' <small>' + esc(ch.unit) + '</small>' : '');

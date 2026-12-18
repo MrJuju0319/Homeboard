@@ -56,7 +56,9 @@
 	}
 
 	function iconOptions(sel) {
-		var out = '';
+		/* Valeur vide = icône automatique (déduite du type) : sans cette
+		   option, une simple sauvegarde remplaçait l'icône auto par « home ». */
+		var out = '<option value=""' + (!sel ? ' selected' : '') + '>{{Automatique}}</option>';
 		ICONS.forEach(function (i) {
 			out += '<option value="' + i + '"' + (i === sel ? ' selected' : '') + '>' + i + '</option>';
 		});
@@ -72,13 +74,17 @@
 		return out;
 	}
 
-	function kindOptions(sel) {
+	function kindOptions(sel, allowed) {
 		var out = '';
 		Object.keys(KIND_LABELS).forEach(function (k) {
+			if (allowed && allowed.indexOf(k) === -1) { return; }
 			out += '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + KIND_LABELS[k] + '</option>';
 		});
 		return out;
 	}
+	/* Le scan porte sur des commandes d'information : Bouton et Scène n'ont
+	   pas de sens et faisaient échouer tout l'import. */
+	var SCAN_KINDS = ['auto', 'light', 'switch', 'sensor', 'thermostat', 'shutter', 'camera'];
 
 	function sizeOptions(sel) {
 		var map = { normal: 'Normale', wide: 'Large', tall: 'Haute' };
@@ -367,19 +373,34 @@
 	var saveTilesBtn = document.getElementById('hb-save-tiles');
 	if (saveTilesBtn) {
 		saveTilesBtn.addEventListener('click', function () {
+			/* Seuls les champs réellement modifiés sont envoyés : un second
+			   onglet ne peut plus écraser avec ses anciennes valeurs une
+			   colonne modifiée ailleurs entre-temps. */
 			var rows = [];
+			var snap = {};
+			(HB.tiles || []).forEach(function (t) { snap[String(t.id)] = t; });
 			document.querySelectorAll('#hb-tiles tbody tr[data-id]').forEach(function (tr) {
-				rows.push({
-					id: tr.getAttribute('data-id'),
-					room_id: tr.querySelector('.hb-t-room').value,
-					label: tr.querySelector('.hb-t-label').value,
-					kind: tr.querySelector('.hb-t-kind').value,
-					icon: tr.querySelector('.hb-t-icon').value,
-					size: tr.querySelector('.hb-t-size').value,
-					isFavorite: tr.querySelector('.hb-t-fav').checked ? 1 : 0,
-					pos: tr.querySelector('.hb-t-pos').value
+				var id = tr.getAttribute('data-id');
+				var orig = snap[id];
+				if (!orig) { return; }
+				var now = {
+					room_id: String(tr.querySelector('.hb-t-room').value),
+					label: String(tr.querySelector('.hb-t-label').value),
+					kind: String(tr.querySelector('.hb-t-kind').value),
+					icon: String(tr.querySelector('.hb-t-icon').value),
+					size: String(tr.querySelector('.hb-t-size').value),
+					isFavorite: tr.querySelector('.hb-t-fav').checked ? '1' : '0',
+					pos: String(tr.querySelector('.hb-t-pos').value)
+				};
+				var diff = { id: id };
+				var changed = false;
+				Object.keys(now).forEach(function (k) {
+					var before = (k === 'isFavorite') ? (Number(orig[k]) ? '1' : '0') : String(orig[k] === undefined || orig[k] === null ? '' : orig[k]);
+					if (before !== now[k]) { diff[k] = now[k]; changed = true; }
 				});
+				if (changed) { rows.push(diff); }
 			});
+			if (!rows.length) { ok('{{Aucune modification à enregistrer}}'); return; }
 			call('saveTiles', { rows: JSON.stringify(rows) }).then(function (res) {
 				if (res.rejected) {
 					jeedomUtils.showAlert({
@@ -408,6 +429,7 @@
 	/* ---------------- Import automatique ---------------- */
 
 	var SCAN = [];
+	var scanGen = 0;
 
 	function updateScanCount() {
 		var n = 0;
@@ -432,7 +454,7 @@
 				'<td>' + esc(r.cmd_name) + '<br><small class="text-muted">' + esc(r.gt || '—') + '</small></td>' +
 				'<td>' + esc(r.room || r.object || '—') + '</td>' +
 				'<td><input type="text" class="form-control input-sm hb-scan-label" value="' + esc(r.label) + '"></td>' +
-				'<td><select class="form-control input-sm hb-scan-kind">' + kindOptions(r.kind) + '</select></td>' +
+				'<td><select class="form-control input-sm hb-scan-kind">' + kindOptions(r.kind, SCAN_KINDS) + '</select></td>' +
 				'</tr>';
 		});
 		document.querySelector('#hb-scan-table tbody').innerHTML = html ||
@@ -444,14 +466,19 @@
 	if (scanBtn) {
 		scanBtn.addEventListener('click', function () {
 			scanBtn.disabled = true;
+			scanGen++;
+			var gen = scanGen;
 			call('scan').then(function (rows) {
+				/* Réponse d'un scan précédent (changement de tableau, second
+				   clic) : ignorée au lieu d'écraser SCAN. */
+				if (gen !== scanGen) { return; }
 				/* Modèle unique : coche, libellé et type vivent dans SCAN, pas
 				   seulement dans le DOM — un changement de filtre reconstruit le
 				   tableau sans perdre les choix déjà faits. */
 				SCAN = (rows || []).map(function (r) {
 					return {
 						eq_id: r.eq_id, eq_name: r.eq_name, cmd_id: r.cmd_id, cmd_name: r.cmd_name,
-						object: r.object, room: r.room, room_icon: r.room_icon, gt: r.gt, unit: r.unit,
+						object: r.object, room: r.room, room_id: r.room_id || 0, room_icon: r.room_icon, gt: r.gt, unit: r.unit,
 						icon: r.icon, historized: r.historized, already: !!r.already,
 						kind: r.kind || 'auto', label: r.label || r.cmd_name,
 						selected: !r.already
@@ -488,10 +515,16 @@
 
 	document.addEventListener('change', function (e) {
 		if (e.target.id === 'hb-scan-all') {
-			document.querySelectorAll('#hb-scan-table tbody .hb-scan-x:not([disabled])').forEach(function (cb) {
+			/* Seules les lignes visibles (filtre de pièce courant) changent :
+			   la case générale ne cochait plus des lignes masquées que
+			   l'import envoyait ensuite sans que l'utilisateur les voie. */
+			document.querySelectorAll('#hb-scan-table tbody tr[data-i]').forEach(function (tr) {
+				var cb = tr.querySelector('.hb-scan-x');
+				if (!cb || cb.disabled) { return; }
 				cb.checked = e.target.checked;
+				var row = SCAN[Number(tr.getAttribute('data-i'))];
+				if (row) { row.selected = e.target.checked; }
 			});
-			SCAN.forEach(function (r) { if (!r.already) { r.selected = e.target.checked; } });
 			updateScanCount();
 			return;
 		}
@@ -515,6 +548,7 @@
 					label: r.label,
 					kind: r.kind,
 					room: r.room || r.object || '',
+					room_id: r.room_id || 0,
 					object: r.object,
 					room_icon: r.room_icon,
 					favorite: r.favorite ? 1 : 0
@@ -562,6 +596,8 @@
 		return call('adminData').then(function (d) {
 			/* Réponse d'un tableau précédent (changement rapide) : ignorée. */
 			if (seq !== loadSeq) { return; }
+			/* Chargement d'un autre tableau : tout scan en vol devient obsolète. */
+			scanGen++;
 			HB.tiles = d.tiles || [];
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });

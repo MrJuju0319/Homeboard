@@ -620,12 +620,27 @@ class homeboard extends eqLogic {
 		$copy->save();
 		$rows = DB::Prepare('SELECT room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos
 			FROM homeboard_tile WHERE eq_id = ? ORDER BY pos, id', array((int) $this->getId()), DB::FETCH_TYPE_ALL);
-		foreach ((array) $rows as $r) {
-			DB::Prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-				array((int) $copy->getId(), (int) $r['room_id'], (int) $r['cmd_id'], (int) $r['scenario_id'],
+		/* Toutes les tuiles sont copiées dans une seule transaction : une
+		   erreur en cours de route ne laisse pas une copie à moitié remplie. */
+		$db = DB::getConnection();
+		$db->beginTransaction();
+		try {
+			foreach ((array) $rows as $r) {
+				$st = $db->prepare('INSERT INTO homeboard_tile (eq_id, room_id, cmd_id, scenario_id, label, kind, icon, size, isFavorite, pos)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+				if ($st === false || $st->execute(array((int) $copy->getId(), (int) $r['room_id'], (int) $r['cmd_id'], (int) $r['scenario_id'],
 					(string) $r['label'], (string) $r['kind'], (string) $r['icon'], (string) $r['size'],
-					(int) $r['isFavorite'], (int) $r['pos']));
+					(int) $r['isFavorite'], (int) $r['pos'])) === false) {
+					throw new Exception('Copie des tuiles impossible');
+				}
+			}
+			$db->commit();
+		} catch (Throwable $e) {
+			$db->rollBack();
+			/* Copie sans tuiles : on la retire pour ne pas laisser un tableau
+			   vide créé par une duplication échouée. */
+			try { $copy->remove(); } catch (Throwable $e2) {}
+			throw $e;
 		}
 		self::forgetBoards();
 		return $copy;
@@ -1079,8 +1094,11 @@ class homeboard extends eqLogic {
 			foreach ((array) $locked as $t) {
 				$stored[(int) $t['id']] = $t;
 			}
+			$idx = -1;
 			foreach ($rows as $row) {
+				$idx++;
 				if (!is_array($row) || empty($row['id'])) {
+					$errors[] = 'Ligne ' . ($idx + 1) . ' : identifiant manquant';
 					continue;
 				}
 				$id = (int) $row['id'];
@@ -1910,7 +1928,12 @@ class homeboard extends eqLogic {
 							continue;
 						}
 						$chartObj = cmd::byId((int) $tile['chart']['cmd_id']);
-						$chartVal = is_object($chartObj) ? $chartObj->execCmd() : '';
+						/* stateOf() : même règle d'indisponibilité que les tuiles
+						   (équipement désactivé → pas d'ancienne valeur affichée). */
+						$chartState = (is_object($chartObj) && $chartObj->getType() === 'info')
+							? self::stateOf($chartObj)
+							: array('value' => '', 'display' => '', 'unavailable' => false);
+						$chartVal = $chartState['value'];
 						$charts[$tile['chart']['cmd_id']] = array(
 							'tile_id' => $tile['id'],
 							'label' => $tile['label'],
@@ -1921,6 +1944,9 @@ class homeboard extends eqLogic {
 							'chart_label' => $tile['chart']['label'],
 							'unit' => $tile['chart']['unit'] !== '' ? $tile['chart']['unit'] : $tile['state']['unit'],
 							'value' => $chartVal,
+							'display' => isset($chartState['display']) ? $chartState['display'] : '',
+							'unavailable' => !empty($chartState['unavailable']),
+							'ts' => 0,
 						);
 					}
 				}
@@ -2337,6 +2363,7 @@ class homeboard extends eqLogic {
 					'eq_name' => (string) $r['name'],
 					'object' => (string) $objName,
 					'room' => (string) $roomTarget,
+					'room_id' => (is_array($existingRoom) && !empty($existingRoom['id'])) ? (int) $existingRoom['id'] : 0,
 					'room_icon' => self::roomIconFor($objName),
 					'cmd_id' => (int) $c['id'],
 					'cmd_name' => (string) $c['name'],
@@ -2393,10 +2420,13 @@ class homeboard extends eqLogic {
 				if ($roomName === '') {
 					$roomName = 'Autres';
 				}
-				$key = strtolower($roomName);
-				$roomId = self::roomByName($roomName);
-				if (!$roomId && isset($rooms[$key])) {
-					$roomId = $rooms[$key];
+				/* Correspondance exacte (nom replié, espaces normalisés)
+				   uniquement : le rapprochement approximatif fusionnait
+				   « Chambre » et « Chambre 2 » selon l'ordre de l'import. */
+				$key = strtolower(trim($roomName));
+				$roomId = isset($rooms[$key]) ? $rooms[$key] : 0;
+				if (!empty($row['room_id']) && self::roomExists((int) $row['room_id'])) {
+					$roomId = (int) $row['room_id'];
 				}
 				if (!$roomId) {
 					$roomId = self::saveRoom(array(
@@ -2408,12 +2438,16 @@ class homeboard extends eqLogic {
 					));
 					$rooms[$key] = $roomId;
 				}
+				$kid = isset($row['kind']) ? (string) $row['kind'] : 'auto';
+				/* Bouton et Scène n'ont pas de sens pour une commande
+				   d'information : on retombe sur le typage automatique. */
+				if ($kid === 'button' || $kid === 'scene') { $kid = 'auto'; }
 				self::saveTile(array(
 					'id' => 0,
 					'room_id' => $roomId,
 					'cmd_id' => (int) $row['cmd_id'],
 					'label' => isset($row['label']) ? $row['label'] : '',
-					'kind' => isset($row['kind']) ? $row['kind'] : 'auto',
+					'kind' => $kid,
 					'icon' => isset($row['icon']) ? $row['icon'] : '',
 					'size' => 'normal',
 					'isFavorite' => !empty($row['favorite']) ? 1 : 0,
