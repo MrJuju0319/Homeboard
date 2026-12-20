@@ -20,11 +20,13 @@ $root = dirname(__DIR__);
 $self = __FILE__;
 
 /* .github est analysé aussi : un workflow peut contenir une adresse ou une
-   clé (seul le dossier .git, qui contient l'historique, est écarté). */
-$skipDirs = array('.git', 'node_modules', 'vendor', 'screenshots');
-$exts = array('php', 'js', 'css', 'json', 'md', 'yml', 'yaml', 'conf', 'sh', 'txt');
+   clé (hors historique et dossiers locaux). */
+$skipDirs = array('.git', '.hermes', 'node_modules', 'vendor', 'screenshots');
+$exts = array('php', 'js', 'css', 'json', 'md', 'yml', 'yaml', 'conf', 'sh', 'txt', 'py', 'ini', 'env', 'toml', 'xml', 'sql', 'ts', 'mjs');
 
 $patterns = array(
+	'valeur sensible' => '/^\s*(?:export\s+)?[\w-]*(?:api[_-]?key|secret|passwd|password|token)\s*=\s*[a-zA-Z0-9_+\/.=-]{6,}\s*(?:#.*)?$/i',
+	'jeton de service' => '/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-[A-Za-z0-9_-]{32,})\b/',
 	'adresse privée' => '/\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/',
 	/* Hôtes et réseaux personnels, pas le nom de famille de l'auteur (qui est
 	   légitimement cité dans info.json). */
@@ -49,6 +51,9 @@ function hbScanDir($_dir, $_prefix = '')
 		}
 		$path = $_dir . '/' . $entry;
 		$rel = ltrim($_prefix . '/' . $entry, '/');
+		if (is_link($path)) {
+			continue;
+		}
 		if (is_dir($path)) {
 			if (!in_array($entry, $skipDirs, true)) {
 				hbScanDir($path, $rel);
@@ -59,7 +64,7 @@ function hbScanDir($_dir, $_prefix = '')
 			continue;
 		}
 		$ext = strtolower(pathinfo($entry, PATHINFO_EXTENSION));
-		if (!in_array($ext, $exts, true)) {
+		if (!in_array($ext, $exts, true) && strpos($entry, '.env.') !== 0) {
 			continue;
 		}
 		$lines = @file($path);

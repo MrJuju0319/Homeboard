@@ -51,6 +51,15 @@ jobs:
       - name: Tests de logique pure
         run: php tests/run.php --pure
 
-  # Les contrôles qui touchent à la base et à l'API Jeedom (droits, pièces
-  # masquées, scénarios) demandent une instance Jeedom : ils s'exécutent sur
-  # l'hôte Jeedom avec `php plugins/homeboard/tests/run.php`.
+      - name: Layout simulé et régressions JavaScript
+        run: |
+          python3 tests/layout.py
+          node --test tests/*.test.js
+
+      - name: Fiches tactiles hors ligne, trois dimensions
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hb-ui"
+          source "$RUNNER_TEMP/hb-ui/bin/activate"
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/homeboard_ui.py

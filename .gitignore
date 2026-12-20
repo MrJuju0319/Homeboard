@@ -8,3 +8,5 @@ screenshots/
 *.tgz
 *.zip
 .DS_Store
+.hermes/
+__pycache__/
