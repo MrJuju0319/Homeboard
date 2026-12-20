@@ -79,7 +79,8 @@
 		favById: {},
 		locked: false,
 		abort: null,
-		wakeTimer: null
+		wakeTimer: null,
+		listeners: []
 	};
 
 	/* Préférences d'affichage : conservées dans le navigateur, donc propres à
@@ -108,6 +109,14 @@
 			'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
 	}
 
+	/* Écouteurs globaux et de racine suivis pour être retirés à la
+	   destruction de la vue (navigation Jeedom sans rechargement). */
+	function listen(target, type, fn, opts) {
+		if (!target) { return; }
+		target.addEventListener(type, fn, opts);
+		S.listeners.push({ target: target, type: type, fn: fn, opts: opts });
+	}
+
 	function api(params, method) {
 		var qs = Object.keys(params).map(function (k) {
 			return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
@@ -115,12 +124,15 @@
 		var opts = { credentials: 'same-origin', cache: 'no-store' };
 		var ctrl = ('AbortController' in window) ? new AbortController() : null;
 		var timer = null;
-		if (S.abort) {
-			if (S.abort.signal && S.abort.signal.aborted) {
+		var abortSignal = S.abort && S.abort.signal ? S.abort.signal : null;
+		var onAbort = null;
+		if (abortSignal) {
+			if (abortSignal.aborted) {
 				return Promise.reject(new Error('Application fermée'));
 			}
-			if (S.abort.signal && ctrl) {
-				S.abort.signal.addEventListener('abort', function () { try { ctrl.abort(); } catch (e) {} });
+			if (ctrl) {
+				onAbort = function () { try { ctrl.abort(); } catch (e) {} };
+				abortSignal.addEventListener('abort', onAbort);
 			}
 		}
 		if (ctrl) {
@@ -139,7 +151,11 @@
 		} else {
 			url = API + (API.indexOf('?') >= 0 ? '&' : '?') + qs;
 		}
-		var done = function () { if (timer) { clearTimeout(timer); timer = null; } };
+		var done = function () {
+			if (timer) { clearTimeout(timer); timer = null; }
+			if (onAbort && abortSignal) { abortSignal.removeEventListener('abort', onAbort); }
+			onAbort = null;
+		};
 		return fetch(url, opts)
 			.then(function (r) {
 				if (r.status === 401 || r.status === 403) {
@@ -165,7 +181,10 @@
 				if (!j || j.state !== 'ok') {
 					var jm = (j && j.result) ? String(j.result) : 'Erreur API';
 					var je = new Error(jm);
-					if (/^401/.test(jm)) { je.session = true; }
+					if (/^(401|403)/.test(jm)) {
+						je.session = true;
+						lockSession(jm);
+					}
 					throw je;
 				}
 				return j.result;
@@ -190,16 +209,21 @@
 		S.pending = {};
 		Object.keys(S.tiles || {}).forEach(function (k) { if (S.tiles[k]) { S.tiles[k].state = null; } });
 		if (S.sheet) { closeSheet(); }
+		/* Le DOM ne doit garder aucune ancienne mesure lisible derrière le
+		   voile (tablette partagée, lecteur d'écran, inspection). */
+		if (sectionsEl) { sectionsEl.innerHTML = ''; }
+		var sum = document.getElementById('hb-summary');
+		if (sum) { sum.textContent = ''; }
 		if (document.getElementById('hb-locked')) { return; }
 		var ov = document.createElement('div');
 		ov.id = 'hb-locked';
+		ov.className = 'hb-locked';
 		ov.setAttribute('role', 'alert');
-		ov.style.cssText = 'position:fixed;inset:0;z-index:9600;display:flex;align-items:center;justify-content:center;' +
-			'padding:24px;background:#09090b;color:#fafafa;font:600 15px/1.5 system-ui,-apple-system,sans-serif;text-align:center';
-		ov.innerHTML = '<div style="max-width:320px">' + esc(msg || 'Session expirée — reconnecte-toi à Jeedom') +
-			'<br><button type="button" style="margin-top:16px;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid #52525b;' +
-			'background:#18181b;color:#fafafa;font:inherit;cursor:pointer" onclick="location.reload()">Se reconnecter</button></div>';
+		ov.innerHTML = '<div class="hb-locked__box">' + esc(msg || 'Session expirée — reconnecte-toi à Jeedom') +
+			'<br><button type="button" class="hb-locked__btn">Se reconnecter</button></div>';
 		document.body.appendChild(ov);
+		var btn = ov.querySelector('.hb-locked__btn');
+		if (btn) { btn.addEventListener('click', function () { location.reload(); }); }
 	}
 
 	function toast(msg) {
@@ -275,6 +299,12 @@
 		if (t.indexOf('e-') >= 0) { return Math.min(4, Number(t.split('e-')[1]) || 0); }
 		var pt = t.split('.')[1] || '';
 		return Math.min(4, pt.length);
+	}
+
+	/* Précision d'une consigne : au moins une décimale, davantage si le pas
+	   en exige (0,25 → deux décimales). */
+	function setpointDec(step) {
+		return Math.max(1, stepDec(Number(step) || 0.5));
 	}
 
 	function tileState(t) {
@@ -691,9 +721,9 @@
 		if (!on) { return; }
 		wall.bound = true;
 		['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
-			document.addEventListener(ev, wallWake, { passive: true });
+			listen(document, ev, wallWake, { passive: true });
 		});
-		document.addEventListener('visibilitychange', wallOnVisible);
+		listen(document, 'visibilitychange', wallOnVisible);
 		wallIdle();
 	}
 
@@ -859,15 +889,22 @@
 		   ne s'allume pas quand l'état est « Confort nuit » si ce mode existe
 		   à part. Sinon le préfixe n'est accepté que s'il désigne un seul
 		   mode. */
-		var exact = 0, pref = 0;
+		var exact = 0, pref = 0, selfMatch = false;
 		(c.modes || []).forEach(function (x) {
 			var n = normMode(x.name);
 			if (!n) { return; }
 			if (n === b) { exact++; }
-			else if (n.length >= 4 && b.length >= 4 && (n.indexOf(b) === 0 || b.indexOf(n) === 0)) { pref++; }
+			else if (n.length >= 4 && b.length >= 4 && (n.indexOf(b) === 0 || b.indexOf(n) === 0)) {
+				pref++;
+				if (x === m || (m.id && x.id === m.id)) { selfMatch = true; }
+			}
 		});
 		if (exact > 0) { return false; }
-		return pref === 1;
+		/* Le rapprochement par préfixe ne vaut que pour le mode candidat
+		   lui-même, et seulement s'il est le seul concerné. Sinon tous les
+		   modes se retrouvaient actifs dès qu'un état ressemblait à l'un
+		   d'eux. */
+		return selfMatch && pref === 1;
 	}
 
 	function thermostatHtml(t, showRoom) {
@@ -910,7 +947,7 @@
 		var shown = (cur === null) ? min : Math.min(max, Math.max(min, cur));
 		var pct = Math.round((shown - min) / (max - min) * 100);
 		return '<div class="hb-thermo__target">' +
-			'<div class="hb-thermo__set" data-setpoint>' + fmt(cur, 1) + '<small>°C</small></div>' +
+			'<div class="hb-thermo__set" data-setpoint>' + fmt(cur, setpointDec(step)) + '<small>°C</small></div>' +
 			'<input class="hb-steprange" type="range" data-range="setpoint" min="' + min + '" max="' + max +
 			'" step="' + step + '" value="' + shown + '" data-fill="' + pct + '"' +
 			(cur === null ? ' data-unknown="1"' : '') + ' aria-label="Consigne de température">' +
@@ -1493,7 +1530,11 @@
 					'<span><b>' + fmt(h.last, undefined) + '</b> dernier</span>';
 			}
 			var v = sheet.el.querySelector('[data-value]');
-			var last = h.last !== null ? h.last : num(ch.value);
+			/* Plus de repli sur la valeur de la tuile principale : la
+			   courbe peut porter une autre commande (appareil composite),
+			   afficher la mesure principale au-dessus d'un historique vide
+			   annonçait une valeur qui n'appartient pas à ce graphique. */
+			var last = (h.last === undefined) ? null : h.last;
 			v.innerHTML = (last === null ? '—' : fmt(last, undefined)) +
 				(h.unit ? '<small>' + esc(h.unit) + '</small>' : '');
 		}).catch(function (e) {
@@ -1605,7 +1646,7 @@
 			var spct = Math.round((cur - smin) / (smax - smin) * 100);
 			/* Précision déduite du pas : un thermostat au pas de 0,25 affiche
 			   la valeur réellement commandée, pas une décimale tronquée. */
-			var sdec = Math.max(1, stepDec(sstep));
+			var sdec = setpointDec(sstep);
 			html += '<div class="hb-setp">' +
 				'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, sdec)) + '<small>°C</small></div>' +
 				'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
@@ -1700,9 +1741,6 @@
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
 		detailChartData(el, t, 'day');
-		el.addEventListener('keydown', function (e) {
-			if (S.sheet && e.key === 'Tab') { S.sheet.pointerUsed = false; }
-		});
 		el.addEventListener('click', detailClick);
 		el.addEventListener('input', detailInput);
 		el.addEventListener('change', detailChange);
@@ -1711,11 +1749,6 @@
 		el.addEventListener('pointerdown', function (e) {
 			if (!S.sheet) { return; }
 			S.sheet.pressing = true;
-			/* Interaction au doigt/souris : le focus posé sur un bouton par
-			   le navigateur ne doit plus geler le rafraîchissement du panneau
-			   (seul le parcours clavier conserve le focus à travers les
-			   reconstructions). */
-			S.sheet.pointerUsed = true;
 			/* Sur quelle commande le doigt s'est posé : un bouton (fermer,
 			agrandir, période, action) doit recevoir son clic avant toute
 			reconstruction du panneau. */
@@ -1744,13 +1777,44 @@
 		el.addEventListener('pointercancel', release);
 	}
 
+	function cssAttr(v) {
+		return String(v === null || v === undefined ? '' : v)
+			.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+	}
+
+	/* Identifie le contrôle focalisé dans le panneau avant reconstruction :
+	 * le focus clavier (ou lecteur d'écran) revient ensuite sur le même
+	 * bouton / curseur sans attendre une interaction. */
+	function panelFocusSelector(panel) {
+		var a = document.activeElement;
+		if (!panel || !a || a === panel || !panel.contains(a)) { return ''; }
+		if (a.hasAttribute && a.hasAttribute('data-close')) { return '.hb-sheet__close'; }
+		if (a.hasAttribute && a.hasAttribute('data-dperiod')) {
+			return '[data-dperiod="' + cssAttr(a.getAttribute('data-dperiod')) + '"]';
+		}
+		if (a.hasAttribute && a.hasAttribute('data-act')) {
+			var sel = '[data-act="' + cssAttr(a.getAttribute('data-act')) + '"]';
+			if (a.hasAttribute('data-cmd')) {
+				sel += '[data-cmd="' + cssAttr(a.getAttribute('data-cmd')) + '"]';
+			}
+			return sel;
+		}
+		if (a.matches && a.matches('input[type="range"]')) {
+			var dr = a.getAttribute('data-range');
+			return dr ? 'input[type="range"][data-range="' + cssAttr(dr) + '"]' : 'input[type="range"]';
+		}
+		return '';
+	}
+
+	function refocusPanel(panel, selector) {
+		if (!panel || !selector) { return; }
+		var el = panel.querySelector(selector);
+		if (!el) { return; }
+		try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+	}
+
 	function refreshDetail() {
 		if (!S.sheet || S.sheet.kind !== 'detail' || S.dragging) { return; }
-		/* Reconstruction évitée tant qu'un contrôle du panneau a le focus
-		   (clavier, lecteur d'écran) : sinon le focus disparaissait à chaque
-		   polling réussi. Il est repris au cycle suivant. */
-		if (!S.sheet.pointerUsed && S.sheet.el && S.sheet.el.contains(document.activeElement) &&
-			document.activeElement && document.activeElement.tagName !== 'BODY') { return; }
 		/* Ne jamais reconstruire le panneau pendant un appui : le bouton serait
 		   détruit avant que son click ne parte. */
 		if (S.sheet.pressing) {
@@ -1774,10 +1838,15 @@
 				}
 				return;
 			}
+			/* Les valeurs ont changé, mais le panneau se reconstruit sans
+			   figer le rafraîchissement : on mémorise le contrôle focalisé
+			   (clavier, lecteur d'écran) et on le refocalise après rendu. */
+			var focusSel = panelFocusSelector(panel);
 			S.sheet.markup = markup;
 			S.sheet.chartId = id;
 			panel.innerHTML = markup;
 			applyFillVars(panel);
+			refocusPanel(panel, focusSel);
 			var cur = S.sheet.dperiod || 'day';
 			detailChartData(panel, t, cur);
 		}
@@ -1811,7 +1880,7 @@
 			closeSheet();
 			openSheet({
 				cmd_id: ch.cmd_id, label: tc.label, room: tc.sub, chart_label: ch.label,
-				unit: ch.unit, value: tc.state.value, tile_id: tc.id, icon: tc.icon
+				unit: ch.unit, value: (val(ch.cmd_id) || {}).value, tile_id: tc.id, icon: tc.icon
 			}, selectedPeriod);
 			return;
 		}
@@ -1850,7 +1919,7 @@
 			closeSheet();
 			openSheet({
 				cmd_id: ch.cmd_id, label: t.label, room: t.sub, chart_label: ch.label,
-				unit: ch.unit, value: t.state.value, tile_id: t.id, icon: t.icon
+				unit: ch.unit, value: (val(ch.cmd_id) || {}).value, tile_id: t.id, icon: t.icon
 			});
 		}
 	}
@@ -1866,7 +1935,7 @@
 		if (e.target.getAttribute('data-range') === 'setpoint') {
 			var tgt = S.sheet.el.querySelector('[data-target]');
 			if (tgt) {
-				tgt.innerHTML = fmt(Number(e.target.value), 1) + '<small>°C</small>';
+				tgt.innerHTML = fmt(Number(e.target.value), setpointDec(e.target.step)) + '<small>°C</small>';
 			}
 			return;
 		}
@@ -2230,7 +2299,7 @@
 		CFG_URL = root.getAttribute('data-config') || '';
 		EXIT_URL = root.getAttribute('data-exit') || '';
 
-		root.addEventListener('click', function (e) {
+		listen(root, 'click', function (e) {
 			var nav = e.target.closest ? e.target.closest('.hb-nav__item') : null;
 			if (nav && nav.getAttribute('data-room')) {
 				var r = nav.getAttribute('data-room');
@@ -2266,7 +2335,8 @@
 				if (t.chart) {
 					openSheet({
 						cmd_id: t.chart.cmd_id, label: t.label, room: t.sub,
-						chart_label: t.chart.label, unit: t.chart.unit, value: t.state.value,
+						chart_label: t.chart.label, unit: t.chart.unit,
+						value: (val(t.chart.cmd_id) || {}).value,
 						tile_id: t.id, icon: t.icon
 					});
 				} else {
@@ -2281,7 +2351,7 @@
 			toggle(t);
 		});
 
-		root.addEventListener('keydown', function (e) {
+		listen(root, 'keydown', function (e) {
 			if (e.key !== 'Enter' && e.key !== ' ') { return; }
 			var el = e.target.closest ? e.target.closest('[data-tile]') : null;
 			if (!el) { return; }
@@ -2297,23 +2367,38 @@
 			if (!t) { return; }
 			if (t.kind === 'scene') { runScene(t); return; }
 			if (t.kind === 'button') { pressButton(t); return; }
-			if (t.kind === 'thermostat' || t.kind === 'sensor') { return; }
-			if (!canToggle(t)) { openDetail(t); return; }
+			if (t.kind === 'sensor') {
+				if (t.chart) {
+					openSheet({
+						cmd_id: t.chart.cmd_id, label: t.label, room: t.sub,
+						chart_label: t.chart.label, unit: t.chart.unit,
+						value: (val(t.chart.cmd_id) || {}).value,
+						tile_id: t.id, icon: t.icon
+					});
+				} else {
+					openDetail(t);
+				}
+				return;
+			}
+			if (t.kind === 'thermostat' || t.kind === 'camera' || t.kind === 'shutter' || !canToggle(t)) {
+				openDetail(t);
+				return;
+			}
 			toggle(t);
 		});
 
-		window.addEventListener('scroll', scheduleNavFollow, { passive: true });
-		window.addEventListener('resize', scheduleNavFollow, { passive: true });
+		listen(window, 'scroll', scheduleNavFollow, { passive: true });
+		listen(window, 'resize', scheduleNavFollow, { passive: true });
 
-		document.addEventListener('keydown', function (e) {
+		listen(document, 'keydown', function (e) {
 			if (e.key === 'Escape') { closeSheet(); }
 		});
-		document.addEventListener('keydown', trapTab, true);
+		listen(document, 'keydown', trapTab, true);
 
 		/* Appui long (480 ms) => feuille de détail ; appui court => on/off */
 		var press = { timer: null, x: 0, y: 0, fired: false };
 
-		root.addEventListener('pointerdown', function (e) {
+		listen(root, 'pointerdown', function (e) {
 			if (!e.target.closest) { return; }
 			/* Un curseur dans la tuile : le geste appartient au curseur, pas à
 			   la tuile (ni appui long, ni ouverture de la feuille). */
@@ -2340,17 +2425,17 @@
 
 		/* Consigne réglable depuis la tuile : retour visuel pendant le
 		   glissement, une seule requête au relâchement. */
-		root.addEventListener('input', function (e) {
+		listen(root, 'input', function (e) {
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
 			setDragging(true);
 			inp.style.setProperty('--hb-fill', fillPct(inp) + '%');
 			var card = inp.closest('[data-tile]');
 			var lab = card ? card.querySelector('[data-setpoint]') : null;
-			if (lab) { lab.innerHTML = fmt(Number(inp.value), 1) + '<small>°C</small>'; }
+			if (lab) { lab.innerHTML = fmt(Number(inp.value), setpointDec(inp.step)) + '<small>°C</small>'; }
 		});
 
-		root.addEventListener('change', function (e) {
+		listen(root, 'change', function (e) {
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
 			setDragging(false);
@@ -2365,13 +2450,13 @@
 		   capté par le navigateur) : sans cette remise à zéro, S.dragging
 		   resterait à true et le rafraîchissement des tuiles serait bloqué
 		   jusqu'au rechargement. */
-		root.addEventListener('pointercancel', function (e) {
+		listen(root, 'pointercancel', function (e) {
 			if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
 			setDragging(false);
 			refreshTiles();
 		});
 
-		root.addEventListener('pointermove', function (e) {
+		listen(root, 'pointermove', function (e) {
 			if (!press.timer) { return; }
 			if (Math.abs(e.clientX - press.x) > 12 || Math.abs(e.clientY - press.y) > 12) {
 				clearTimeout(press.timer);
@@ -2379,7 +2464,7 @@
 			}
 		});
 
-		root.addEventListener('pointerup', function (e) {
+		listen(root, 'pointerup', function (e) {
 			clearTimeout(press.timer);
 			press.timer = null;
 			/* Curseur relâché sans événement change (retour à la valeur de
@@ -2389,7 +2474,7 @@
 			}
 		});
 
-		root.addEventListener('pointercancel', function () {
+		listen(root, 'pointercancel', function () {
 			clearTimeout(press.timer);
 			press.timer = null;
 			press.fired = false;
@@ -2547,7 +2632,7 @@
 		/* Service worker : uniquement sur la page PWA (pas sur le dashboard
 		   Jeedom, où il n'a rien à faire). */
 		if ('serviceWorker' in navigator && /\/plugins\/homeboard\/pwa\//.test(location.pathname)) {
-			window.addEventListener('load', function () {
+			listen(window, 'load', function () {
 				navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});
 			});
 		}
@@ -2556,11 +2641,11 @@
 		applyPrefs();
 		/* Le verrou d'écran ne peut être demandé qu'après un geste : on réessaie
 		   à chaque appui tant qu'il n'est pas obtenu. */
-		document.addEventListener('pointerdown', keepAwake);
-		document.addEventListener('visibilitychange', function () {
+		listen(document, 'pointerdown', keepAwake);
+		listen(document, 'visibilitychange', function () {
 			if (!document.hidden) { keepAwake(); }
 		});
-		document.addEventListener('keydown', function (e) {
+		listen(document, 'keydown', function (e) {
 			var k = (e.key || '').toLowerCase();
 			if ((k === 'k' && (e.ctrlKey || e.metaKey)) || (k === '/' && !/^(input|textarea)$/i.test((e.target.tagName || '')))) {
 				e.preventDefault();
@@ -2589,11 +2674,12 @@
 			schedule();
 			poll();
 		}).catch(function (e) {
+			if (e && e.session) { lockSession(e.message); return; }
 			root.innerHTML = '<div class="hb-empty hb-empty--error">Impossible de charger le tableau de bord.<br>' +
 				esc(e.message) + '</div>';
 		});
 
-		document.addEventListener('visibilitychange', function () {
+		listen(document, 'visibilitychange', function () {
 			if (document.hidden) {
 				if (S.dragging) { setDragging(false); }
 				syncAwake();
@@ -2605,7 +2691,7 @@
 
 		S.clockTimer = setInterval(clockTick, 20000);
 
-		window.addEventListener('beforeinstallprompt', function (e) {
+		listen(window, 'beforeinstallprompt', function (e) {
 			e.preventDefault();
 			S.installEvent = e;
 			if (headEl) { paintHead(); }
@@ -2622,7 +2708,7 @@
 			});
 			hbGuard.observe(document.body, { childList: true, subtree: true });
 		}
-		window.addEventListener('pagehide', function (e) {
+		listen(window, 'pagehide', function (e) {
 			/* Restauration depuis le cache de navigation (bfcache) : on met en
 			   pause au lieu de détruire, sinon la page revenait figée. */
 			if (e.persisted) {
@@ -2635,7 +2721,7 @@
 			}
 			destroy();
 		});
-		window.addEventListener('pageshow', function (e) {
+		listen(window, 'pageshow', function (e) {
 			if (!e.persisted || !S.paused || S.dead || S.locked) { return; }
 			S.paused = false;
 			schedule();
@@ -2687,6 +2773,10 @@
 		wall.bound = false;
 		wall.asleep = false;
 		wall.el = null;
+		(S.listeners || []).forEach(function (l) {
+			try { l.target.removeEventListener(l.type, l.fn, l.opts); } catch (e) {}
+		});
+		S.listeners = [];
 		S.tiles = {};
 		S.rooms = [];
 	}
