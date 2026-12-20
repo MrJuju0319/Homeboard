@@ -722,6 +722,41 @@ if (isset(DB::$state['migrationTilesDone']) && DB::$state['migrationTilesDone'] 
     fwrite(STDERR, "échec: marqueur posé malgré rollback\n"); exit(13);
 }
 
+/* 7bis) P2 — reprise après rollback du déplacement : la première tentative
+   crée les équipements 2 et 3 puis échoue (transaction annulée). La preuve
+   durable de préparation permet la reprise sans perte ni fusion. */
+resetAll();
+eqLogic::$nextId = 2;
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$tiles = array(11 => tile(11, 1), 12 => tile(12, 2));
+DB::$failMove = true;
+$threw = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (Throwable $e) { $threw = true; }
+if (!$threw || !DB::$legacyExists || tileEq(11) !== 1 || tileEq(12) !== 2
+    || count(eqLogic::$all) !== 2 || (int) config::byKey('migratedEqLogic') !== 0) {
+    fwrite(STDERR, "rollback: premier passage incorrect\n"); exit(38);
+}
+DB::$failMove = false;
+homeboard::migrateBoardsToEqLogic();
+if (DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 1
+    || tileEq(11) !== 2 || tileEq(12) !== 3 || count(eqLogic::$all) !== 2) {
+    fwrite(STDERR, "rollback: reprise refusée ou perdue (" . tileEq(11) . ',' . tileEq(12) . ")\n"); exit(39);
+}
+/* Une reprise ambiguë sur cibles préexistantes sans préparation valide reste
+   refusée : un marqueur de préparation incohérent ne l'autorise pas. */
+resetAll();
+eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$state['migrationPrepared'] = json_encode(array('version' => 1, 'rows' => array(1 => 'a', 2 => 'c')));
+DB::$tiles = array(21 => tile(21, 2), 22 => tile(22, 3));
+$blocked = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked || !DB::$legacyExists || tileEq(21) !== 2 || tileEq(22) !== 3) {
+    fwrite(STDERR, "rollback: préparation falsifiée non refusée\n"); exit(40);
+}
+
 /* 8) P1.1 — doublons de slug, destinations dupliquées, tuiles orphelines et
    marqueur décrivant des tuiles déjà fusionnées : refus avant renommage. */
 resetAll();
@@ -832,6 +867,45 @@ $reason = '';
 try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; $reason = $e->getMessage(); }
 if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0) {
     fwrite(STDERR, "v2: fusion de tuiles non refusée (" . $reason . ")\n"); exit(30);
+}
+
+/* 8quinquies) P2 — marqueur v2 incomplet : version, compteur de tuiles ou
+   liste tronquée empêchent le renommage. Une correspondance amputée ne doit
+   jamais être acceptée comme preuve de reprise. */
+$badMarkers = array(
+    array('version' => 2, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array(11 => 1)),
+    array('version' => 2, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array(12 => 2)),
+    array('version' => 2, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array()),
+    array('version' => 2, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array(11 => 1, 12 => 2), 'count' => 1),
+    array('version' => 2, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array(11 => 1, 12 => 2)),
+    array('version' => 1, 'boards' => array(1 => 2, 2 => 3), 'tiles' => array(11 => 1, 12 => 2), 'count' => 2),
+);
+foreach ($badMarkers as $badMarker) {
+    resetAll();
+    eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+    DB::$legacyExists = true;
+    DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+    DB::$state['migrationTilesDone'] = json_encode($badMarker);
+    DB::$tiles = array(11 => tile(11, 3), 12 => tile(12, 3));
+    $blocked = false;
+    try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+    if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0
+        || tileEq(11) !== 3 || tileEq(12) !== 3) {
+        fwrite(STDERR, "v2 incomplet: marqueur accepté " . json_encode($badMarker) . "\n"); exit(41);
+    }
+}
+/* Marqueur v2 complet et cohérent : la reprise reste valide. */
+resetAll();
+eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$state['migrationTilesDone'] = json_encode(array('version' => 2,
+    'boards' => array(1 => 2, 2 => 3), 'tiles' => array(11 => 1, 12 => 2), 'count' => 2));
+DB::$tiles = array(11 => tile(11, 2), 12 => tile(12, 3));
+homeboard::migrateBoardsToEqLogic();
+if (DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 1
+    || tileEq(11) !== 2 || tileEq(12) !== 3) {
+    fwrite(STDERR, "v2 complet: reprise valide refusée ou perdue\n"); exit(42);
 }
 
 /* 9) P1.4 — détection en erreur : jamais « pas de migration » (indéterminé). */
@@ -1056,6 +1130,99 @@ if (!isset($allowed3b[22]) || isset($allowed3b[21]) || isset($allowed3b[23])) {
 $blocked = false;
 try { homeboard::exec(21, null); } catch (homeboardException $e) { $blocked = true; }
 if (!$blocked) { fwrite(STDERR, "collision Canal-1: exec croisé accepté\n"); exit(10); }
+
+/* Cinq configurations multicanal reproduites par la contre-revue : une
+   action commune, une action de volet, d'allumage, de mode ou une bascule
+   d'un autre canal ne doit jamais être exposée sur le canal A, ni par
+   caps() ni par allowedActions() ni par exec(). */
+homeboardState::$execSpy = function ($_id, $_v) {};
+$multiCases = array(
+    array('', '', 'Off', '', 'switch', 'off'),
+    array('FLAP_STATE', 'SHUTTER_STATE', 'Monter B', 'FLAP_UP', 'shutter', 'up'),
+    array('ENERGY_STATE', 'LIGHT_STATE', 'Allumer B', 'LIGHT_ON', 'switch', 'on'),
+    array('THERMOSTAT_STATE_NAME', 'THERMOSTAT_STATE_NAME', 'Eco B', 'THERMOSTAT_SET_MODE', 'thermostat', 'modes'),
+    array('LIGHT_STATE', 'LIGHT_STATE', 'Off', '', 'light', 'off'),
+);
+$ci = 0;
+foreach ($multiCases as $case) {
+    $ci++;
+    $devM = new fakeDevice(array());
+    $ma = new cmd(10, 'Canal A', $case[0], 'info', $devM);
+    $mb = new cmd(20, 'Canal B', $case[1], 'info', $devM);
+    $mx = new cmd(30, $case[2], $case[3], 'action', $devM, 'other');
+    $devM->cmds = array($ma, $mb, $mx);
+    cmd::$all = array(10 => $ma, 20 => $mb, 30 => $mx);
+    eqLogic::$board = new boardEq();
+    homeboardState::$boardRef = '1';
+    DB::$tiles = array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
+        'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+    $kind = homeboard::kindFromGeneric($ma->getGeneric_type(), $ma->getSubType());
+    $capsM = homeboard::caps($ma, $kind);
+    $field = $case[5];
+    if ($field === 'modes') {
+        if (!empty($capsM['modes'])) {
+            fwrite(STDERR, "multicanal $ci: mode d'un autre canal proposé: " . json_encode($capsM) . "\n"); exit(40 + $ci);
+        }
+    } elseif (!empty($capsM[$field])) {
+        fwrite(STDERR, "multicanal $ci: capacité $field d'un autre canal exposée: " . json_encode($capsM) . "\n"); exit(40 + $ci);
+    }
+    $allowedM = homeboard::allowedActions(true);
+    if (isset($allowedM[30])) {
+        fwrite(STDERR, "multicanal $ci: action d'un autre canal autorisée côté serveur\n"); exit(45 + $ci);
+    }
+    $blocked = false;
+    try { homeboard::exec(30, null); } catch (homeboardException $e) { $blocked = true; }
+    if (!$blocked) {
+        fwrite(STDERR, "multicanal $ci: exec d'une action d'un autre canal accepté\n"); exit(50 + $ci);
+    }
+    /* Le mode de B reste proposé à B (corrélation explicite, pas suppression
+       globale des modes). */
+    if ($case[0] === 'THERMOSTAT_STATE_NAME') {
+        $capsB = homeboard::caps($mb, 'thermostat');
+        if (count($capsB['modes']) !== 1 || (int) $capsB['modes'][0]['id'] !== 30) {
+            fwrite(STDERR, "multicanal $ci: mode du canal B perdu: " . json_encode($capsB) . "\n"); exit(55 + $ci);
+        }
+    }
+    /* Deux états accentués homonymes : la bascule n'appartient à aucun. */
+    if ($case[0] === 'LIGHT_STATE') {
+        $capsB = homeboard::caps($mb, 'light');
+        if (!empty($capsB['toggle'])) {
+            fwrite(STDERR, "multicanal $ci: bascule ambiguë attribuée au canal B\n"); exit(60 + $ci);
+        }
+    }
+}
+homeboardState::$execSpy = null;
+
+/* Normalisation : « Étage » et « Etage » sont le même canal ; la bascule
+   « étage » est ambiguë et refusée. « Canal-1 » reste distinct de
+   « Canal 1 ». */
+$di = 0;
+foreach (array(
+    array('Étage', 'Etage', 'étage', false),
+    array('Canal-1', 'Canal 1', 'Canal-1', true),
+) as $case) {
+    $di++;
+    $devN = new fakeDevice(array());
+    $na = new cmd(10, $case[0], 'LIGHT_STATE', 'info', $devN);
+    $nb = new cmd(20, $case[1], 'LIGHT_STATE', 'info', $devN);
+    $nx = new cmd(30, $case[2], 'LIGHT_TOGGLE', 'action', $devN, 'other');
+    $devN->cmds = array($na, $nb, $nx);
+    cmd::$all = array(10 => $na, 20 => $nb, 30 => $nx);
+    eqLogic::$board = new boardEq();
+    homeboardState::$boardRef = '1';
+    DB::$tiles = array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
+        'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+    $ta = homeboard::caps($na, 'light');
+    $tb = homeboard::caps($nb, 'light');
+    $allowedN = homeboard::allowedActions(true);
+    if ($case[3] === false) {
+        if (!empty($ta['toggle']) || !empty($tb['toggle']) || isset($allowedN[30])) {
+            fwrite(STDERR, "normalisation accents: bascule ambiguë acceptée: " . json_encode(array($ta, $tb, $allowedN), JSON_UNESCAPED_UNICODE) . "\n"); exit(70 + $di);
+        }
+    } elseif (empty($ta['toggle']) || (int) $ta['toggle'] !== 30) {
+        fwrite(STDERR, "normalisation séparateurs: mauvais canal\n"); exit(75 + $di);
+    }
+}
 echo "P1.3 allowed OK\n";
 """
 

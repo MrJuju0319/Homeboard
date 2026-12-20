@@ -322,6 +322,44 @@ class homeboard extends eqLogic {
 			}
 		}
 
+		/* Preuve durable de la phase de préparation : écrite avant la
+		   création des équipements et conservée si le déplacement des tuiles
+		   échoue. Une reprise reconnaît ainsi que les cibles portant le bon
+		   slug ont été créées par cette migration (et non par une conversion
+		   antérieure), sans réautoriser une reprise préexistante ambiguë. */
+		$prepOk = false;
+		$prepRaw = self::stateGet('migrationPrepared');
+		if ($prepRaw !== null && trim((string) $prepRaw) !== '') {
+			$prepDecoded = json_decode($prepRaw, true);
+			if (is_array($prepDecoded) && isset($prepDecoded['version'])
+				&& (int) $prepDecoded['version'] === 1
+				&& isset($prepDecoded['rows']) && is_array($prepDecoded['rows'])) {
+				$prepMap = array();
+				$prepValid = true;
+				foreach ($prepDecoded['rows'] as $prepId => $prepSlug) {
+					$prepIdOk = is_int($prepId) || (is_string($prepId) && ctype_digit($prepId));
+					if (!$prepIdOk || (int) $prepId <= 0 || !is_string($prepSlug)) {
+						$prepValid = false;
+						break;
+					}
+					$prepMap[(int) $prepId] = $prepSlug;
+				}
+				if ($prepValid && count($prepMap) === count($rows)) {
+					foreach ($rows as $row) {
+						if (!array_key_exists((int) $row['id'], $prepMap)
+							|| $prepMap[(int) $row['id']] !== (string) $row['slug']) {
+							$prepValid = false;
+							break;
+						}
+					}
+					$prepOk = $prepValid;
+				}
+			}
+			if (!$prepOk) {
+				log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de préparation invalide ignoré');
+			}
+		}
+
 		$map = array();
 		$hasMarker = false;
 		$invalidMarker = false;
@@ -331,11 +369,24 @@ class homeboard extends eqLogic {
 		$markerTiles = null;
 		if ($done !== null) {
 			$decoded = json_decode($done, true);
-			$isV2 = is_array($decoded) && (array_key_exists('boards', $decoded) || array_key_exists('tiles', $decoded));
+			$isV2 = is_array($decoded) && (array_key_exists('version', $decoded)
+				|| array_key_exists('boards', $decoded) || array_key_exists('tiles', $decoded));
 			if ($isV2) {
 				$boardsPart = (isset($decoded['boards']) && is_array($decoded['boards'])) ? $decoded['boards'] : null;
 				$tilesPart = (isset($decoded['tiles']) && is_array($decoded['tiles'])) ? $decoded['tiles'] : null;
-				$valid = ($boardsPart !== null && $tilesPart !== null && count($boardsPart) > 0);
+				$versionOk = isset($decoded['version'])
+					&& (is_int($decoded['version'])
+						|| (is_string($decoded['version']) && ctype_digit($decoded['version'])))
+					&& (int) $decoded['version'] === 2;
+				/* Nombre de tuiles attendu dans l'inventaire : un marqueur
+				   amputé (liste de tuiles tronquée) ne peut pas être accepté
+				   comme preuve de reprise. */
+				$countOk = isset($decoded['count'])
+					&& (is_int($decoded['count'])
+						|| (is_string($decoded['count']) && ctype_digit($decoded['count'])))
+					&& (int) $decoded['count'] >= 0
+					&& $tilesPart !== null && (int) $decoded['count'] === count($tilesPart);
+				$valid = ($versionOk && $countOk && $boardsPart !== null && $tilesPart !== null && count($boardsPart) > 0);
 				if ($valid) {
 					foreach ($boardsPart as $k => $v) {
 						$kOk = is_int($k) || (is_string($k) && ctype_digit($k));
@@ -373,8 +424,10 @@ class homeboard extends eqLogic {
 						$markerTiles[(int) $tk] = (int) $tv;
 					}
 				} else {
-					log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
-					$invalidMarker = true;
+					/* Marqueur v2 présent mais incomplet ou incohérent :
+					   refuser plutôt que recomposer et risquer de rejouer un
+					   déplacement sur une correspondance amputée. */
+					throw new homeboardException('Migration : marqueur de tuiles v2 incomplet ou invalide');
 				}
 			} else {
 				/* Ancien marqueur (tableau seul) : conservé pour les reprises
@@ -421,6 +474,28 @@ class homeboard extends eqLogic {
 			$existing = array();
 			foreach (self::boards() as $b) {
 				$existing[(string) $b['slug']] = (int) $b['id'];
+			}
+			$willCreate = false;
+			foreach ($rows as $row) {
+				$slug = (string) $row['slug'];
+				if ($slug === '' || !isset($existing[$slug])) {
+					$willCreate = true;
+					break;
+				}
+			}
+			if ($willCreate && !$prepOk) {
+				/* Marqueur de préparation AVANT toute création : s'il reste
+				   sur disque après un échec du déplacement, la reprise sait
+				   que les équipements aux slugs correspondants ont été créés
+				   par cette migration. Sans création, aucun marqueur n'est
+				   posé : une reprise sur des cibles préexistantes reste
+				   ambiguë et refusée. */
+				$prepRows = array();
+				foreach ($rows as $row) {
+					$prepRows[(int) $row['id']] = (string) $row['slug'];
+				}
+				self::stateSet('migrationPrepared', json_encode(array('version' => 1, 'rows' => $prepRows)));
+				$prepOk = true;
 			}
 			foreach ($rows as $row) {
 				$slug = (string) $row['slug'];
@@ -479,10 +554,12 @@ class homeboard extends eqLogic {
 				$moves[(int) $oldId] = (int) $newId;
 			}
 		}
-		if (!$hasMarker) {
+		if (!$hasMarker && !$prepOk) {
 			/* Un identifiant hérité qui désigne aussi un tableau déjà converti
 			   mais part vers une autre destination rend les tuiles ambiguës :
-			   on ne peut pas savoir à quel tableau elles appartenaient. */
+			   on ne peut pas savoir à quel tableau elles appartenaient. Une
+			   preuve de préparation écarte ce cas : les cibles viennent de
+			   cette migration. */
 			foreach ($moves as $oldId => $newId) {
 				if (isset($preexisting[(int) $oldId])) {
 					throw new homeboardException('Migration : identifiant hérité déjà utilisé par un tableau converti, renommage annulé');
@@ -493,14 +570,18 @@ class homeboard extends eqLogic {
 			/* Un ancien identifiant est aussi une destination (1→2, 2→3) :
 			   sans marqueur durable, impossible de savoir si les tuiles ont
 			   déjà été déplacées (reprise) ou non (première migration). Le
-			   rejeu fusionnerait les tableaux. Seule une cible créée par
-			   cette exécution prouve qu'aucun déplacement antérieur n'a pu
-			   s'y produire ; les cibles préexistantes restent bloquées. */
-			$provenFresh = true;
-			foreach (array_keys(array_intersect_key($moves, array_flip($moves))) as $crossId) {
-				if (isset($preexisting[(int) $crossId])) {
-					$provenFresh = false;
-					break;
+			   rejeu fusionnerait les tableaux. Une preuve durable de
+			   préparation (équipements créés par cette migration, ou cibles
+			   créées par cette exécution) prouve qu'aucun déplacement
+			   antérieur n'a pu s'y produire ; les cibles préexistantes sans
+			   cette preuve restent bloquées. */
+			$provenFresh = $prepOk;
+			if (!$provenFresh) {
+				foreach (array_keys(array_intersect_key($moves, array_flip($moves))) as $crossId) {
+					if (isset($preexisting[(int) $crossId])) {
+						$provenFresh = false;
+						break;
+					}
 				}
 			}
 			if (!$provenFresh) {
@@ -558,7 +639,8 @@ class homeboard extends eqLogic {
 					}
 					$origins[$tid] = $old;
 				}
-				$marker = array('version' => 2, 'boards' => $moves, 'tiles' => $origins);
+				$marker = array('version' => 2, 'boards' => $moves, 'tiles' => $origins,
+					'count' => count($origins));
 				self::stateSet('migrationTilesDone', json_encode($marker));
 				$stmt = $pdo->prepare('UPDATE homeboard_tile SET eq_id = CASE eq_id' . $cases . ' END WHERE eq_id IN (' . implode(',', $ids) . ')');
 				if ($stmt === false || $stmt->execute() === false) {
@@ -620,6 +702,7 @@ class homeboard extends eqLogic {
 			throw new Exception('Homeboard : l\'ancienne table n\'a pas été renommée');
 		}
 		self::stateSet('migrationTilesDone', '');
+		self::stateSet('migrationPrepared', '');
 		config::save('migratedEqLogic', 1, self::PLUGIN_ID);
 		log::add(self::PLUGIN_ID, 'info', 'Migration : ' . count($map) . ' tableau(x) converti(s) en équipement(s) homeboard');
 	}
@@ -1671,33 +1754,60 @@ class homeboard extends eqLogic {
 			}
 			$byGt[$gt][] = $c;
 		}
-		/* Équipement multicanal : plusieurs commandes portent le même type
-		   générique que la commande pilote (deux circuits distincts). La
+		/* Équipement multicanal : plusieurs commandes d'état distinctes
+		   peuvent piloter des canaux différents, même lorsqu'elles n'ont pas
+		   le même type générique (FLAP_STATE / SHUTTER_STATE, ENERGY_STATE /
+		   LIGHT_STATE…) ou aucun type générique (pilotes binaires virtuels).
+		   On reconnaît donc les canaux par familles fonctionnelles — état
+		   binaire sans type générique, lumière, volet, thermostat, énergie —
+		   et non plus seulement par égalité du type générique du pilote. La
 		   corrélation par nom n'est alors plus une option : même un candidat
-		   unique doit correspondre au canal pilote, sinon une bascule d'un
+		   unique doit correspondre au canal pilote, sinon une action d'un
 		   autre canal serait exposée. */
-		$pilotGt = is_object($_pilot) ? strtoupper((string) $_pilot->getGeneric_type()) : '';
-		$multi = ($pilotGt !== '' && isset($byGt[$pilotGt]) && count($byGt[$pilotGt]) > 1);
-		/* Canaux candidats du même type que le pilote : la correspondance
-		   action→pilote doit rester unique, sinon aucune capacité n'est
-		   exposée. */
+		$stateGenerics = array('LIGHT_STATE', 'ENERGY_STATE', 'FLAP_STATE', 'SHUTTER_STATE',
+			'THERMOSTAT_STATE', 'THERMOSTAT_STATE_NAME');
+		$isStatePilot = function ($c) use ($stateGenerics) {
+			if (!is_object($c) || $c->getType() !== 'info') {
+				return false;
+			}
+			$gt = strtoupper(trim((string) $c->getGeneric_type()));
+			if ($gt === '') {
+				/* Pilote binaire sans type générique (virtuel, fil pilote…) :
+				   c'est un canal à part entière. */
+				return $c->getSubType() === 'binary';
+			}
+			if (in_array($gt, $stateGenerics, true)) {
+				return true;
+			}
+			return (bool) preg_match('/_(STATE|STATE_NAME)$/', $gt);
+		};
 		$pilots = array();
-		if ($multi) {
-			foreach ($byGt[$pilotGt] as $pc) {
-				if ($pc->getType() === 'info') {
-					$pilots[] = $pc;
-				}
+		foreach ($_eq->getCmd() as $pc) {
+			if ($isStatePilot($pc)) {
+				$pilots[] = $pc;
 			}
 		}
+		if (is_object($_pilot) && $_pilot->getType() === 'info' && !in_array($_pilot, $pilots, true)) {
+			/* Le pilote de la tuile fait partie des canaux même si son type
+			   générique n'est pas reconnu comme état. */
+			$pilots[] = $_pilot;
+		}
+		$multi = count($pilots) > 1;
 		/* Recherche par type générique. Sur un équipement multicanaux (deux
-		   circuits du même type), plusieurs commandes répondent au même critère :
+		   circuits distincts), plusieurs commandes répondent au même critère :
 		   on retient alors celle dont le nom correspond au canal de la commande
 		   pilote, et en cas d'ambiguïté persistante on ne renvoie rien plutôt
 		   que de piloter potentiellement le mauvais circuit. */
 		$norm = function ($n) {
-			$n = strtolower(trim((string) $n));
-			$n = str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç'),
-				array('e', 'e', 'e', 'e', 'a', 'a', 'c'), $n);
+			/* mb_strtolower traite les majuscules accentuées (« Étage ») que
+			   strtolower laisse intactes et qui échappaient au repli des
+			   accents. Les séparateurs restent significatifs. */
+			$n = mb_strtolower(trim((string) $n), 'UTF-8');
+			$n = str_replace(
+				array('à', 'â', 'ä', 'ç', 'é', 'è', 'ê', 'ë', 'î', 'ï', 'ô', 'ö', 'ù', 'û', 'ü', 'ÿ', 'ñ', 'œ', 'æ'),
+				array('a', 'a', 'a', 'c', 'e', 'e', 'e', 'e', 'i', 'i', 'o', 'o', 'u', 'u', 'u', 'y', 'n', 'oe', 'ae'),
+				$n
+			);
 			/* Les séparateurs comptent : « Canal-1 » et « Canal 1 » sont deux
 			   canaux distincts, pas deux écritures du même. */
 			$n = preg_replace('/\s+/', ' ', $n);
@@ -1833,7 +1943,8 @@ class homeboard extends eqLogic {
 				(is_numeric($step) && (float) $step > 0) ? (float) $step : $defStep,
 			);
 		};
-		return array('byGt' => $byGt, 'find' => $find, 'findByName' => $findByName, 'id' => $id, 'rangeOf' => $rangeOf);
+		return array('byGt' => $byGt, 'find' => $find, 'findByName' => $findByName, 'id' => $id,
+			'rangeOf' => $rangeOf, 'norm' => $norm, 'multi' => $multi, 'pilots' => $pilots);
 	}
 
 	private static function capsLight($_h, $_cmd, $_caps) {
@@ -1889,6 +2000,27 @@ class homeboard extends eqLogic {
 		$caps['spMax'] = homeboardPure::alignMax($rng[0], $rng[1], $rng[2]);
 		$caps['spStep'] = $rng[2];
 		$modes = array();
+		$multi = !empty($_h['multi']);
+		$norm = $_h['norm'];
+		$pilots = isset($_h['pilots']) ? $_h['pilots'] : array();
+		/* Rapprochement d'un libellé de mode et d'un canal : égalité
+		   normalisée, ou jeton distinctif du nom du canal présent dans le
+		   libellé du mode (« Canal B » et « Eco B »). Les mots génériques
+		   partagés (« Canal ») ne suffisent pas : le mode doit correspondre
+		   à un seul canal. */
+		$modeMatches = function ($modeName, $pilotName) use ($norm) {
+			$mn = $norm($modeName);
+			$pn = $norm($pilotName);
+			if ($mn === '' || $pn === '') {
+				return false;
+			}
+			if ($mn === $pn) {
+				return true;
+			}
+			$mt = preg_split('/[^a-z0-9]+/', $mn, -1, PREG_SPLIT_NO_EMPTY);
+			$pt = preg_split('/[^a-z0-9]+/', $pn, -1, PREG_SPLIT_NO_EMPTY);
+			return count(array_intersect($mt, $pt)) > 0;
+		};
 		foreach ($_h['byGt'] as $gt => $cmds) {
 			if ($gt !== 'THERMOSTAT_SET_MODE' && $gt !== 'MODE_SET_STATE') {
 				continue;
@@ -1896,6 +2028,23 @@ class homeboard extends eqLogic {
 			foreach ($cmds as $c) {
 				if ($c->getType() !== 'action') {
 					continue;
+				}
+				if ($multi) {
+					/* Multicanal : le mode n'est proposé que si son libellé
+					   désigne ce canal et aucun autre. */
+					$matched = 0;
+					$mine = false;
+					foreach ($pilots as $pc) {
+						if ($modeMatches($c->getName(), $pc->getName())) {
+							$matched++;
+							if ((int) $pc->getId() === (int) $_cmd->getId()) {
+								$mine = true;
+							}
+						}
+					}
+					if ($matched !== 1 || !$mine) {
+						continue;
+					}
 				}
 				$modes[] = array('id' => (int) $c->getId(), 'name' => (string) $c->getName());
 			}
