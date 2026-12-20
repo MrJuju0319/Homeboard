@@ -61,7 +61,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/hb-ui"
           source "$RUNNER_TEMP/hb-ui/bin/activate"
-          python -m pip install playwright
+          python -m pip install playwright==1.62.0
           python -m playwright install --with-deps chromium
           python tests/homeboard_ui.py
           python tests/offline.py

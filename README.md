@@ -382,8 +382,10 @@ propre bloc de réglages.
 ```bash
 php tests/run.php --pure                 # logique pure, sans Jeedom (CI)
 python3 tests/layout.py
+python3 tests/backend.py
 node --test tests/*.test.js
 python3 tests/homeboard_ui.py
+python3 tests/offline.py
 ```
 
 Les tests ci-dessus utilisent des données simulées, sans instance Jeedom.
@@ -392,11 +394,11 @@ réglages et des données existantes. **Instance de test jetable uniquement**,
 y compris sans `--destructive`. Voir `tests/README.md`.
 
 La CI GitHub lance `php -l` sur tous les fichiers, `node --check` sur le
-JavaScript, la validation de `plugin_info/info.json`, les tests purs, et un
+JavaScript, la validation de `plugin_info/info.json`, les tests purs et simulés, les essais Chromium sur trois formats et un
 **garde anti-fuite** (`php tools/scan-secrets.php`) : le workflow échoue si une
 adresse privée (10/8, 172.16/12, 192.168/16), un domaine personnel, un bloc de
 clé privée ou une valeur de type secret apparaît dans les fichiers livrés — PHP,
-JS, CSS, JSON, Markdown, YAML, JSON, shell et `.github/`. Sont écartés `.git`
+JS, CSS, JSON, Markdown, YAML, Python, shell et `.github/`. Sont écartés `.git`
 (historique), `node_modules`, `vendor`, `screenshots` et le script lui-même. La
 sortie ne recopie jamais la ligne fautive, seulement fichier, ligne et motif. Ce n'est pas un scanner de secrets complet
 (gitleaks, trufflehog) : c'est un filet ciblé, sans dépendance, qui doit rester

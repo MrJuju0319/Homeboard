@@ -2,11 +2,10 @@
 /* Tests Homeboard.
  *
  *   php tests/run.php --pure   → logique pure, sans Jeedom (utilisable en CI)
- *   php tests/run.php          → tout, à exécuter sur l'hôte Jeedom
+ *   php tests/run.php          → intégration sur instance Jeedom jetable uniquement
  *
- * Le second niveau crée ses propres lignes et ne supprime que celles-là, par
- * identifiant exact : aucune suppression par préfixe, donc aucune donnée
- * existante ne peut être touchée même si un test s'arrête au milieu.
+ * Même sans --destructive, ces essais modifient des réglages existants.
+ * Une interruption peut empêcher leur restauration. Ne jamais lancer en production.
  */
 
 /* Une requête HTTP ne doit jamais atteindre ce script, même si Apache venait

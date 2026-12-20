@@ -21,7 +21,7 @@ Depuis la racine, PHP CLI, Node 20+, Python 3 et Chromium :
 python3 tests/layout.py
 python3 tests/backend.py
 node --test tests/*.test.js
-python3 -m pip install playwright
+python3 -m pip install playwright==1.62.0
 python3 -m playwright install chromium
 python3 tests/homeboard_ui.py
 python3 tests/offline.py  # serveur éphémère limité à la boucle locale
