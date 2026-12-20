@@ -23,6 +23,7 @@ node --test tests/*.test.js
 python3 -m pip install playwright
 python3 -m playwright install chromium
 python3 tests/homeboard_ui.py
+python3 tests/offline.py  # serveur éphémère limité à la boucle locale
 ```
 
 Utiliser un environnement virtuel pour les dépendances des tests. La suite UI

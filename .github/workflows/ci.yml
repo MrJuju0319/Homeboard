@@ -63,3 +63,4 @@ jobs:
           python -m pip install playwright
           python -m playwright install --with-deps chromium
           python tests/homeboard_ui.py
+          python tests/offline.py
