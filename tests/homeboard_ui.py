@@ -51,7 +51,7 @@ MAIN_SRC = PRELUDE + MAIN_FIXTURE + "\n})();"
 
 BOOT_SRC = SRC.replace(
     MARKER,
-    "window.__hb = { S: S, poll: poll, api: api, destroy: destroy };\n" + MARKER,
+    "window.__hb = { S: S, poll: poll, api: api, destroy: destroy, clockTick: clockTick, lockSession: lockSession, wall: wall };\n" + MARKER,
 )
 
 TRACK_JS = r'''() => {
@@ -160,15 +160,78 @@ def make_boot_page(browser, w, h):
 
 
 def check_lock_page(page, mode, w):
-    page.evaluate("(m) => { window.__mode = m; }", mode)
+    # Un polling est déjà en vol quand le verrouillage survient : sa réponse
+    # tardive ne doit réintroduire aucune mesure, même si le fetch simulé
+    # ignore l'abandon.
+    page.wait_for_function('!window.__hb.S.polling', timeout=3000)
+    page.evaluate("""() => {
+      window.__realFetch = window.fetch;
+      window.__holdLeft = 1;
+      window.__heldSig = null;
+      window.__releaseLate = null;
+      window.fetch = function(url, opts) {
+        var u = String(url);
+        if (window.__holdLeft > 0 && u.indexOf('action=values') >= 0) {
+          window.__holdLeft--;
+          if (opts && opts.signal) { window.__heldSig = opts.signal; }
+          return new Promise(function(ok) {
+            window.__releaseLate = function() {
+              ok(new Response(JSON.stringify({state:'ok', result:{8:{id:8, value:99, display:'99', unit:'W', ts:123}}}),
+                {headers: {'Content-Type': 'application/json'}}));
+            };
+          });
+        }
+        return window.__realFetch(url, opts);
+      };
+    }""")
+    page.evaluate('window.__hb.poll()')
+    page.wait_for_function('typeof window.__releaseLate === "function"', timeout=2000)
     page.locator('.hb-tile').first.click()
     page.wait_for_selector('.hb-sheet', timeout=2500)
-    page.evaluate('window.__hb.poll()')
+    page.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))")
+    page.wait_for_selector('#hb-search', timeout=1500)
+    page.evaluate("(m) => { window.__mode = m; }", mode)
+    page.evaluate("window.__hb.api({action:'values', ids:'8'}).catch(function () {})")
     page.wait_for_selector('#hb-locked', timeout=3000)
     assert page.evaluate('window.__hb.S.locked'), (w, mode)
+    assert page.evaluate('window.__heldSig && window.__heldSig.aborted === true'), (w, mode)
+    page.evaluate('window.__releaseLate()')
+    page.wait_for_timeout(60)
+    assert page.evaluate('Object.keys(window.__hb.S.values).length === 0'), (w, mode)
+    assert page.evaluate('!document.body.textContent.includes("99 W")'), (w, mode)
+    assert page.evaluate('document.querySelector("#hb-summary").textContent === ""'), (w, mode)
     assert page.evaluate("document.querySelector('#hb-sections').textContent.trim() === ''"), (w, mode)
     assert page.evaluate("!document.querySelector('#hb-sections [data-tile]')"), (w, mode)
     assert page.evaluate("!document.querySelector('.hb-sheet')"), (w, mode)
+    assert page.evaluate("!document.getElementById('hb-search')"), (w, mode)
+    assert page.evaluate("""(() => {
+      var s = window.__hb.S;
+      return s.rooms.length === 0 && s.favorites.length === 0 && s.charts.length === 0 &&
+        Object.keys(s.tiles).length === 0 && Object.keys(s.values).length === 0 &&
+        Object.keys(s.pending).length === 0 && Object.keys(s.detailCharts).length === 0 &&
+        Object.keys(s.sparks).length === 0 && Object.keys(s.sparkTs).length === 0 &&
+        Object.keys(s.favById).length === 0;
+    })()"""), (w, mode)
+    assert page.evaluate("""(() => {
+      var h = window.__hb;
+      return h.S.timer === null && h.S.clockTimer === null &&
+        h.wall.clockTimer === null && h.wall.driftTimer === null && h.wall.timer === null &&
+        h.wall.el === null && h.wall.asleep === false;
+    })()"""), (w, mode)
+    assert page.evaluate("document.getElementById('hb-root').hasAttribute('inert') && document.getElementById('hb-root').getAttribute('aria-hidden') === 'true'"), (w, mode)
+    page.evaluate('window.__hb.clockTick()')
+    assert page.evaluate('Object.keys(window.__hb.S.values).length === 0 && document.querySelector("#hb-summary").textContent === ""'), (w, mode)
+    page.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))")
+    assert page.evaluate("!document.getElementById('hb-search')"), (w, mode)
+    page.evaluate("""() => {
+      window.__apiState = 'pending';
+      window.__hb.api({action:'values', ids:'8'}).then(function () {
+        window.__apiState = 'ok';
+      }, function (e) {
+        window.__apiState = 'rejected:' + ((e && e.message) || '');
+      });
+    }""")
+    page.wait_for_function('window.__apiState.indexOf("rejected") === 0', timeout=2000)
     assert page.evaluate("""(() => {
       var ov = document.getElementById('hb-locked');
       var btn = ov.querySelector('.hb-locked__btn');
@@ -438,6 +501,63 @@ with sync_playwright() as pw:
         check('document.querySelector("[data-target]").textContent.indexOf("20,50") === 0')
         page.evaluate('ui.state.dragging = false; ui.closeSheet()')
 
+        # Modes normalisés homonymes : l'égalité exacte doit rester unique.
+        page.evaluate('''() => {
+          ui.thermo.caps.modes = [
+            {id:21, name:'Confort jour'}, {id:22, name:'Confort-jour'}, {id:23, name:'Éco'}
+          ];
+          ui.state.values['13'] = {id:13, value:1, display:'Confort jour', unit:'', ts:0};
+          ui.thermo.state = ui.state.values['13'];
+          document.getElementById('hb-root').innerHTML =
+            '<div class="hb-grid">' + ui.tileHtml(ui.thermo) + '</div>';
+        }''')
+        check('document.querySelectorAll(".hb-mode.is-active").length === 0')
+        page.evaluate('''() => {
+          ui.thermo.caps.modes = [{id:21, name:'Confort jour'}, {id:22, name:'Éco'}];
+          document.getElementById('hb-root').innerHTML =
+            '<div class="hb-grid">' + ui.tileHtml(ui.thermo) + '</div>';
+        }''')
+        check('Array.from(document.querySelectorAll(".hb-mode.is-active")).map(b=>b.dataset.cmd).join() === "21"')
+
+        # Précision calculée sur le minimum et le pas (min 5,25 + pas 0,5).
+        page.evaluate('''() => {
+          ui.thermo.caps.spMin = 5.25;
+          ui.thermo.caps.spMax = 25.25;
+          ui.thermo.caps.spStep = 0.5;
+          ui.state.values['11'] = {id:11, value:20.25, display:'20,25', unit:'°C', ts:0};
+          document.getElementById('hb-root').innerHTML =
+            '<div class="hb-grid">' + ui.tileHtml(ui.thermo) + '</div>';
+        }''')
+        check('document.querySelector("[data-setpoint]").textContent.indexOf("20,25") === 0')
+        page.evaluate('ui.openDetail(ui.thermo)')
+        check('document.querySelector("[data-target]").textContent.indexOf("20,25") === 0')
+        page.evaluate("var inp=document.querySelector('.hb-sheet [data-range=setpoint]'); inp.value='20.75'; inp.dispatchEvent(new Event('input',{bubbles:true}));")
+        check('document.querySelector("[data-target]").textContent.indexOf("20,75") === 0')
+        page.evaluate('ui.state.dragging = false; ui.closeSheet();')
+        page.evaluate('''() => {
+          ui.thermo.caps.spMin = 5;
+          ui.thermo.caps.spMax = 25;
+          ui.thermo.caps.spStep = 0.25;
+          ui.state.values['11'] = {id:11, value:20.25, display:'20,25', unit:'°C', ts:0};
+        }''')
+
+        # Focus rendu au préréglage de luminosité précis, pas au premier.
+        page.evaluate('''() => {
+          window.lamp = {id:4, kind:'light', label:'Lampe', sub:'Pièce', icon:'light',
+            caps:{state:30, bri:31, briSet:32, briMin:0, briMax:100, briStep:1},
+            state:{id:30, value:1, display:'Allumé'}};
+          ui.state.tiles['4'] = window.lamp;
+          ui.state.values['30'] = {id:30, value:1, display:'Allumé', on:true, ts:0};
+          ui.state.values['31'] = {id:31, value:50, display:'50', unit:'%', ts:0};
+          ui.openDetail(window.lamp);
+          document.querySelector('.hb-sheet [data-act="preset"][data-value="75"]').focus();
+          ui.state.sheet.markup = '';
+          ui.refresh();
+        }''')
+        check('document.querySelectorAll(".hb-sheet [data-act=preset]").length === 4')
+        check("""document.activeElement === document.querySelector('.hb-sheet [data-act="preset"][data-value="75"]')""")
+        page.evaluate('ui.closeSheet()')
+
         # P3.1 — contraste et retour à la ligne avec de nombreux modes.
         page.evaluate('''() => {
           ui.thermo.caps.modes = [
@@ -455,6 +575,8 @@ with sync_playwright() as pw:
               getComputedStyle(b).whiteSpace !== 'nowrap');
         })()''')
         check_contrast(page, '.hb-thermo__modes', '.hb-mode', 4.5)
+        check_contrast(page, '.hb-tile', '.hb-thermo__state', 4.5)
+        check_contrast(page, '.hb-tile', '.hb-thermo__name', 4.5)
         page.evaluate('ui.openDetail(ui.thermo)')
         check('''(() => {
           var box = document.querySelector('.hb-sheet .hb-seg');

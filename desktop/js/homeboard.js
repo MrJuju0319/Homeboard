@@ -118,6 +118,9 @@
 	}
 
 	function api(params, method) {
+		if (S.locked || S.dead) {
+			return Promise.reject(new Error(S.locked ? 'Session verrouillée' : 'Application fermée'));
+		}
 		var qs = Object.keys(params).map(function (k) {
 			return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
 		}).join('&');
@@ -178,6 +181,12 @@
 			})
 			.then(function (j) {
 				done();
+				/* Réponse arrivée après le verrouillage (session expirée ou
+				   droits retirés pendant la requête) : elle ne doit jamais
+				   réinjecter de mesure dans les modèles. */
+				if (S.locked || S.dead) {
+					throw new Error(S.locked ? 'Session verrouillée' : 'Application fermée');
+				}
 				if (!j || j.state !== 'ok') {
 					var jm = (j && j.result) ? String(j.result) : 'Erreur API';
 					var je = new Error(jm);
@@ -202,18 +211,58 @@
 	function lockSession(msg) {
 		if (S.locked) { return; }
 		S.locked = true;
-		S.detailCharts = {};
 		clearInterval(S.timer);
 		S.timer = null;
+		clearInterval(S.clockTimer);
+		S.clockTimer = null;
+		clearInterval(wall.clockTimer);
+		wall.clockTimer = null;
+		clearInterval(wall.driftTimer);
+		wall.driftTimer = null;
+		clearTimeout(wall.timer);
+		wall.timer = null;
+		if (S.wakeTimer) { clearTimeout(S.wakeTimer); S.wakeTimer = null; }
+		if (S.press && S.press.timer) { clearTimeout(S.press.timer); S.press.timer = null; }
+		if (typeof flashTimers !== 'undefined' && flashTimers) {
+			Object.keys(flashTimers).forEach(function (k) { clearTimeout(flashTimers[k]); delete flashTimers[k]; });
+		}
+		/* Annule les requêtes en vol. Les réponses tardives sont en plus
+		   rejetées par api() car certains navigateurs peuvent résoudre une
+		   requête déjà partie malgré l'abandon. */
+		if (S.abort) { try { S.abort.abort(); } catch (e) {} S.abort = null; }
+		/* Purge tous les modèles qui contiennent une mesure : valeurs,
+		   tuiles, pièces, favoris, graphiques et historiques secondaires. */
 		S.values = {};
 		S.pending = {};
-		Object.keys(S.tiles || {}).forEach(function (k) { if (S.tiles[k]) { S.tiles[k].state = null; } });
+		S.detailCharts = {};
+		S.sparks = {};
+		S.sparkTs = {};
+		S.tiles = {};
+		S.rooms = [];
+		S.favorites = [];
+		S.favById = {};
+		S.charts = [];
+		S.active = 'all';
+		S.dragging = false;
+		S.polling = false;
+		if (wall.el && wall.el.parentNode) { wall.el.parentNode.removeChild(wall.el); }
+		wall.el = null;
+		wall.asleep = false;
+		document.body.classList.remove('hb-asleep', 'hb-noscroll');
 		if (S.sheet) { closeSheet(); }
+		closeSearch();
+		closePrefs();
 		/* Le DOM ne doit garder aucune ancienne mesure lisible derrière le
 		   voile (tablette partagée, lecteur d'écran, inspection). */
 		if (sectionsEl) { sectionsEl.innerHTML = ''; }
 		var sum = document.getElementById('hb-summary');
 		if (sum) { sum.textContent = ''; }
+		/* L'interface sous-jacente devient inerte : plus de focus, de clic
+		   ni de raccourci sur les tuiles derrière le voile. */
+		if (root) {
+			root.setAttribute('inert', '');
+			root.setAttribute('aria-hidden', 'true');
+		}
 		if (document.getElementById('hb-locked')) { return; }
 		var ov = document.createElement('div');
 		ov.id = 'hb-locked';
@@ -224,6 +273,7 @@
 		document.body.appendChild(ov);
 		var btn = ov.querySelector('.hb-locked__btn');
 		if (btn) { btn.addEventListener('click', function () { location.reload(); }); }
+		if (btn) { try { btn.focus(); } catch (e) {} }
 	}
 
 	function toast(msg) {
@@ -301,10 +351,12 @@
 		return Math.min(4, pt.length);
 	}
 
-	/* Précision d'une consigne : au moins une décimale, davantage si le pas
-	   en exige (0,25 → deux décimales). */
-	function setpointDec(step) {
-		return Math.max(1, stepDec(Number(step) || 0.5));
+	/* Précision d'une consigne : au moins une décimale, davantage si le
+	   minimum ou le pas en exigent (min 5,25 + pas 0,5 → deux décimales,
+	   sinon 20,25 s'affichait 20,3). */
+	function setpointDec(min, step) {
+		var m = Number(min);
+		return Math.max(1, stepDec(isFinite(m) ? m : 0), stepDec(Number(step) || 0.5));
 	}
 
 	function tileState(t) {
@@ -480,6 +532,7 @@
 	}
 
 	function summary() {
+		if (S.locked || S.dead) { return ''; }
 		var lightsOn = 0, lights = 0, others = 0, temps = [], seenTemp = {};
 		var addTemp = function (id, v) {
 			var n = num(v);
@@ -560,6 +613,7 @@
 	}
 
 	function refreshWidgets() {
+		if (S.locked || S.dead) { return; }
 		var el = document.getElementById('hb-widgets');
 		if (!el) { return; }
 		var list = (S.home && S.home.wallWidgets) || [];
@@ -583,7 +637,7 @@
 	}
 
 	function wallPaint() {
-		if (!wall.el) { return; }
+		if (S.locked || S.dead || !wall.el) { return; }
 		var d = new Date();
 		var c = wall.el.querySelector('.hb-sleep__clock');
 		var dd = wall.el.querySelector('.hb-sleep__date');
@@ -616,6 +670,7 @@
 	}
 
 	function wallSleep() {
+		if (S.locked || S.dead) { return; }
 		/* Les interfaces transitoires passent au-dessus du voile : on les ferme
 		   avant de dormir (seul un toast éventuel reste, et disparaît seul). */
 		if (S.sheet) { closeSheet(); }
@@ -654,6 +709,7 @@
 	}
 
 	function wallIdle() {
+		if (S.locked || S.dead) { return; }
 		if (!S.home || !Number(S.home.wallMode)) { return; }
 		clearTimeout(wall.timer);
 		wall.timer = setTimeout(wallSleep, wallDelayMs());
@@ -664,6 +720,7 @@
 	function wallLock() { syncAwake(); }
 
 	function wallWake() {
+		if (S.locked || S.dead) { return; }
 		if (!S.home || !Number(S.home.wallMode)) { return; }
 		if (wall.asleep) {
 			wall.asleep = false;
@@ -882,28 +939,34 @@
 		var st = c.state ? (val(c.state) || t.state) : t.state;
 		var b = normMode(st && st.display);
 		if (!b) { return false; }
-		var a = normMode(m.name);
-		if (!a) { return false; }
-		if (a === b) { return true; }
-		/* Égalité exacte prioritaire sur l'ensemble des modes : « Confort »
-		   ne s'allume pas quand l'état est « Confort nuit » si ce mode existe
-		   à part. Sinon le préfixe n'est accepté que s'il désigne un seul
-		   mode. */
-		var exact = 0, pref = 0, selfMatch = false;
-		(c.modes || []).forEach(function (x) {
+		var modes = c.modes || [];
+		/* Égalité exacte après normalisation : elle doit désigner un seul
+		   mode. Deux libellés homonymes (« Confort jour » et
+		   « Confort-jour ») ne doivent pas s'allumer ensemble. */
+		var exact = null, exactCount = 0;
+		modes.forEach(function (x) {
 			var n = normMode(x.name);
 			if (!n) { return; }
-			if (n === b) { exact++; }
-			else if (n.length >= 4 && b.length >= 4 && (n.indexOf(b) === 0 || b.indexOf(n) === 0)) {
-				pref++;
-				if (x === m || (m.id && x.id === m.id)) { selfMatch = true; }
-			}
+			if (n === b) { exact = x; exactCount++; }
 		});
-		if (exact > 0) { return false; }
+		if (exactCount > 0) {
+			return exactCount === 1 && (exact === m || !!(m.id && exact.id === m.id));
+		}
 		/* Le rapprochement par préfixe ne vaut que pour le mode candidat
 		   lui-même, et seulement s'il est le seul concerné. Sinon tous les
 		   modes se retrouvaient actifs dès qu'un état ressemblait à l'un
 		   d'eux. */
+		var selfName = normMode(m.name);
+		if (!selfName) { return false; }
+		var pref = 0, selfMatch = false;
+		modes.forEach(function (x) {
+			var n = normMode(x.name);
+			if (!n) { return; }
+			if (n.length >= 4 && b.length >= 4 && (n.indexOf(b) === 0 || b.indexOf(n) === 0)) {
+				pref++;
+				if (x === m || (m.id && x.id === m.id)) { selfMatch = true; }
+			}
+		});
 		return selfMatch && pref === 1;
 	}
 
@@ -947,7 +1010,7 @@
 		var shown = (cur === null) ? min : Math.min(max, Math.max(min, cur));
 		var pct = Math.round((shown - min) / (max - min) * 100);
 		return '<div class="hb-thermo__target">' +
-			'<div class="hb-thermo__set" data-setpoint>' + fmt(cur, setpointDec(step)) + '<small>°C</small></div>' +
+			'<div class="hb-thermo__set" data-setpoint>' + fmt(cur, setpointDec(min, step)) + '<small>°C</small></div>' +
 			'<input class="hb-steprange" type="range" data-range="setpoint" min="' + min + '" max="' + max +
 			'" step="' + step + '" value="' + shown + '" data-fill="' + pct + '"' +
 			(cur === null ? ' data-unknown="1"' : '') + ' aria-label="Consigne de température">' +
@@ -1086,6 +1149,7 @@
 	/* Valeur affichée en tête de carte : relue dans S.values à chaque polling,
 	   sinon la vue Graphiques restait sur la valeur du chargement initial. */
 	function updateChartCards() {
+		if (S.locked || S.dead) { return; }
 		S.charts.forEach(function (ch) {
 			var card = sectionsEl.querySelector('.hb-chartcard[data-chart="' + ch.cmd_id + '"]');
 			if (!card) { return; }
@@ -1113,6 +1177,7 @@
 	}
 
 	function loadSparks() {
+		if (S.locked || S.dead) { return Promise.resolve(); }
 		var pending = [];
 		S.charts.forEach(function (ch) {
 			/* Le cache survit à la reconstruction de la vue Graphiques : on
@@ -1124,6 +1189,7 @@
 				return;
 			}
 			var req = api({ action: 'history', cmd_id: ch.cmd_id, period: 'day' }).then(function (h) {
+				if (S.locked || S.dead) { return; }
 				S.sparks[ch.cmd_id] = h;
 				S.sparkTs[ch.cmd_id] = Date.now();
 				paintSpark(ch, h);
@@ -1240,6 +1306,7 @@
 	/* Tab ne sort pas du panneau ouvert : sans cela, le focus passait derrière
 	   le dialogue (tuiles, barre de navigation) tout en gardant le voile. */
 	function trapTab(e) {
+		if (S.locked || S.dead) { return; }
 		if (e.key !== 'Tab') { return; }
 		var panel = dialogPanel();
 		if (!panel) { return; }
@@ -1264,6 +1331,7 @@
 	}
 
 	function openSearch() {
+		if (S.locked || S.dead) { return; }
 		closePrefs();
 		closeSearch();
 		rememberFocus();
@@ -1341,7 +1409,9 @@
 			if (e.target.closest && e.target.closest('[data-close]')) { closeSearch(); }
 		});
 		paint();
-		setTimeout(function () { input.focus(); }, 30);
+		setTimeout(function () {
+			if (!S.locked && !S.dead && document.contains(input)) { input.focus(); }
+		}, 30);
 	}
 
 	/* Amène une tuile sous les yeux : si elle est dans une autre pièce que la
@@ -1390,6 +1460,7 @@
 	}
 
 	function openPrefs() {
+		if (S.locked || S.dead) { return; }
 		closeSearch();
 		closePrefs();
 		rememberFocus();
@@ -1449,6 +1520,7 @@
 	}
 
 	function openSheet(ch, initialPeriod) {
+		if (S.locked || S.dead) { return; }
 		closeSheet();
 		rememberFocus();
 		var el = document.createElement('div');
@@ -1646,7 +1718,7 @@
 			var spct = Math.round((cur - smin) / (smax - smin) * 100);
 			/* Précision déduite du pas : un thermostat au pas de 0,25 affiche
 			   la valeur réellement commandée, pas une décimale tronquée. */
-			var sdec = setpointDec(sstep);
+			var sdec = setpointDec(smin, sstep);
 			html += '<div class="hb-setp">' +
 				'<div class="hb-setp__target" data-target>' + (setp === null ? '—' : fmt(cur, sdec)) + '<small>°C</small></div>' +
 				'<input class="hb-setp__range" type="range" data-range="setpoint" min="' + smin +
@@ -1725,6 +1797,7 @@
 	}
 
 	function openDetail(t) {
+		if (S.locked || S.dead) { return; }
 		closeSheet();
 		rememberFocus();
 		var markup = detailHtml(t);
@@ -1797,6 +1870,9 @@
 			if (a.hasAttribute('data-cmd')) {
 				sel += '[data-cmd="' + cssAttr(a.getAttribute('data-cmd')) + '"]';
 			}
+			if (a.hasAttribute('data-value')) {
+				sel += '[data-value="' + cssAttr(a.getAttribute('data-value')) + '"]';
+			}
 			return sel;
 		}
 		if (a.matches && a.matches('input[type="range"]')) {
@@ -1814,7 +1890,7 @@
 	}
 
 	function refreshDetail() {
-		if (!S.sheet || S.sheet.kind !== 'detail' || S.dragging) { return; }
+		if (S.locked || S.dead || !S.sheet || S.sheet.kind !== 'detail' || S.dragging) { return; }
 		/* Ne jamais reconstruire le panneau pendant un appui : le bouton serait
 		   détruit avant que son click ne parte. */
 		if (S.sheet.pressing) {
@@ -1862,6 +1938,7 @@
 	}
 
 	function detailClick(e) {
+		if (S.locked || S.dead) { return; }
 		if (e.target.closest('[data-close]')) { closeSheet(); return; }
 		/* Période du graphique : n'agit pas sur la domotique, donc traitée
 		   avant le contrôle des droits d'action (une sonde n'en a aucun). */
@@ -1925,6 +2002,7 @@
 	}
 
 	function detailInput(e) {
+		if (S.locked || S.dead) { return; }
 		if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
 		/* Le curseur vient de déplacer sa valeur dans le DOM sans modifier le
 		   modèle : la signature ne correspond plus, le prochain rendu doit
@@ -1935,7 +2013,7 @@
 		if (e.target.getAttribute('data-range') === 'setpoint') {
 			var tgt = S.sheet.el.querySelector('[data-target]');
 			if (tgt) {
-				tgt.innerHTML = fmt(Number(e.target.value), setpointDec(e.target.step)) + '<small>°C</small>';
+				tgt.innerHTML = fmt(Number(e.target.value), setpointDec(e.target.min, e.target.step)) + '<small>°C</small>';
 			}
 			return;
 		}
@@ -1954,6 +2032,7 @@
 	}
 
 	function detailChange(e) {
+		if (S.locked || S.dead) { return; }
 		if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
 		setDragging(false);
 		var t = S.sheet && S.sheet.tile;
@@ -2030,6 +2109,7 @@
 	}
 
 	function paintSections() {
+		if (S.locked || S.dead) { return; }
 		if (S.active === 'charts') {
 			sectionsEl.innerHTML = chartsView();
 			loadSparks();
@@ -2070,6 +2150,7 @@
 	   geste se termine : sinon une valeur reçue entre-temps restait affichée
 	   dans son ancien état jusqu'au prochain changement réel. */
 	function setDragging(v) {
+		if (S.locked || S.dead) { return; }
 		var was = S.dragging;
 		S.dragging = !!v;
 		if (S.dragging) { return; }
@@ -2090,7 +2171,7 @@
 
 	/* Rafraîchissement ciblé : ne remplace que les tuiles dont la valeur change */
 	function refreshTiles() {
-		if (S.dead) { return; }
+		if (S.dead || S.locked) { return; }
 		if (S.dragging) { S.renderDeferred = true; return; }
 		if (S.active === 'charts') {
 			/* Vue Graphiques ouverte : les mini-courbes et statistiques
@@ -2156,10 +2237,12 @@
 
 	function exec(cmdId, value, optimistic) {
 		if (!cmdId) { return Promise.resolve(); }
+		if (S.locked || S.dead) { return Promise.resolve(); }
 		if (optimistic) { setLocal(optimistic.id, optimistic.value); }
 		return api({ action: 'exec', cmd_id: cmdId, value: value === null || value === undefined ? '' : value }, 'POST')
 			.then(function () { setTimeout(poll, 250); })
 			.catch(function (e) {
+				if (S.locked || S.dead) { return; }
 				/* La valeur optimiste ne doit pas rester affichée huit secondes :
 				   on retire l'attente et la relecture remet l'état réel. */
 				if (optimistic && S.pending[optimistic.id]) { delete S.pending[optimistic.id]; }
@@ -2206,6 +2289,7 @@
 	/* Accusé temporaire dans la sous-ligne de la tuile. Le texte d'origine est
 	   mémorisé pour être restauré sans redessiner toute la grille. */
 	function flashTile(id, text) {
+		if (S.locked || S.dead) { return; }
 		var els = sectionsEl.querySelectorAll('[data-tile="' + id + '"]');
 		if (!els.length) { return; }
 		Array.prototype.forEach.call(els, function (el) {
@@ -2218,6 +2302,7 @@
 		});
 		clearTimeout(flashTimers[id]);
 		flashTimers[id] = setTimeout(function () {
+			if (S.locked || S.dead) { return; }
 			Array.prototype.forEach.call(els, function (el) {
 				el.classList.remove('is-flash');
 				var sub = el.querySelector('.hb-tile__sub');
@@ -2230,7 +2315,7 @@
 	}
 
 	function runScene(t) {
-		if (!t.scenario_id || !canAct(t)) { return; }
+		if (S.locked || S.dead || !t.scenario_id || !canAct(t)) { return; }
 		haptic();
 		flashTile(t.id, 'Envoi…');
 		api({ action: 'runScenario', id: t.scenario_id }, 'POST').then(function (r) {
@@ -2242,6 +2327,7 @@
 			flashTile(t.id, 'En cours…');
 			pollScenario(t, 0);
 		}).catch(function (e) {
+			if (S.locked || S.dead) { return; }
 			flashTile(t.id, 'Échec');
 			toast(e.message);
 		});
@@ -2250,14 +2336,17 @@
 	/* Retour d'exécution réel : on interroge l'état du scénario jusqu'à ce
 	   qu'il quitte « starting » / « in progress ». */
 	function pollScenario(t, n) {
+		if (S.locked || S.dead) { return; }
 		if (n > 15) { flashTile(t.id, 'Lancé'); return; }
 		setTimeout(function () {
+			if (S.locked || S.dead) { return; }
 			api({ action: 'scenarioState', ids: t.scenario_id }).then(function (r) {
+				if (S.locked || S.dead) { return; }
 				var s = r ? r[t.scenario_id] : null;
 				if (!s) { flashTile(t.id, 'Lancé'); return; }
 				if (s.state === 'starting' || s.state === 'in progress') { pollScenario(t, n + 1); return; }
 				flashTile(t.id, 'Terminé');
-			}).catch(function () { pollScenario(t, n + 1); });
+			}).catch(function () { if (!S.locked && !S.dead) { pollScenario(t, n + 1); } });
 		}, 700);
 	}
 
@@ -2300,6 +2389,7 @@
 		EXIT_URL = root.getAttribute('data-exit') || '';
 
 		listen(root, 'click', function (e) {
+			if (S.locked || S.dead) { return; }
 			var nav = e.target.closest ? e.target.closest('.hb-nav__item') : null;
 			if (nav && nav.getAttribute('data-room')) {
 				var r = nav.getAttribute('data-room');
@@ -2352,6 +2442,7 @@
 		});
 
 		listen(root, 'keydown', function (e) {
+			if (S.locked || S.dead) { return; }
 			if (e.key !== 'Enter' && e.key !== ' ') { return; }
 			var el = e.target.closest ? e.target.closest('[data-tile]') : null;
 			if (!el) { return; }
@@ -2391,14 +2482,17 @@
 		listen(window, 'resize', scheduleNavFollow, { passive: true });
 
 		listen(document, 'keydown', function (e) {
+			if (S.locked || S.dead) { return; }
 			if (e.key === 'Escape') { closeSheet(); }
 		});
 		listen(document, 'keydown', trapTab, true);
 
 		/* Appui long (480 ms) => feuille de détail ; appui court => on/off */
 		var press = { timer: null, x: 0, y: 0, fired: false };
+		S.press = press;
 
 		listen(root, 'pointerdown', function (e) {
+			if (S.locked || S.dead) { return; }
 			if (!e.target.closest) { return; }
 			/* Un curseur dans la tuile : le geste appartient au curseur, pas à
 			   la tuile (ni appui long, ni ouverture de la feuille). */
@@ -2410,6 +2504,8 @@
 			press.fired = false;
 			clearTimeout(press.timer);
 			press.timer = setTimeout(function () {
+				press.timer = null;
+				if (S.locked || S.dead) { return; }
 				press.fired = true;
 				haptic(18);
 				var t = S.tiles[el.getAttribute('data-tile')];
@@ -2426,16 +2522,18 @@
 		/* Consigne réglable depuis la tuile : retour visuel pendant le
 		   glissement, une seule requête au relâchement. */
 		listen(root, 'input', function (e) {
+			if (S.locked || S.dead) { return; }
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
 			setDragging(true);
 			inp.style.setProperty('--hb-fill', fillPct(inp) + '%');
 			var card = inp.closest('[data-tile]');
 			var lab = card ? card.querySelector('[data-setpoint]') : null;
-			if (lab) { lab.innerHTML = fmt(Number(inp.value), setpointDec(inp.step)) + '<small>°C</small>'; }
+			if (lab) { lab.innerHTML = fmt(Number(inp.value), setpointDec(inp.min, inp.step)) + '<small>°C</small>'; }
 		});
 
 		listen(root, 'change', function (e) {
+			if (S.locked || S.dead) { return; }
 			var inp = e.target;
 			if (!inp.matches || !inp.matches('input[data-range="setpoint"]')) { return; }
 			setDragging(false);
@@ -2451,12 +2549,14 @@
 		   resterait à true et le rafraîchissement des tuiles serait bloqué
 		   jusqu'au rechargement. */
 		listen(root, 'pointercancel', function (e) {
+			if (S.locked || S.dead) { return; }
 			if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
 			setDragging(false);
 			refreshTiles();
 		});
 
 		listen(root, 'pointermove', function (e) {
+			if (S.locked || S.dead) { return; }
 			if (!press.timer) { return; }
 			if (Math.abs(e.clientX - press.x) > 12 || Math.abs(e.clientY - press.y) > 12) {
 				clearTimeout(press.timer);
@@ -2465,6 +2565,7 @@
 		});
 
 		listen(root, 'pointerup', function (e) {
+			if (S.locked || S.dead) { return; }
 			clearTimeout(press.timer);
 			press.timer = null;
 			/* Curseur relâché sans événement change (retour à la valeur de
@@ -2475,6 +2576,7 @@
 		});
 
 		listen(root, 'pointercancel', function () {
+			if (S.locked || S.dead) { return; }
 			clearTimeout(press.timer);
 			press.timer = null;
 			press.fired = false;
@@ -2526,6 +2628,7 @@
 		if (!ids.length) { return; }
 		S.polling = true;
 		api({ action: 'values', ids: ids.join(',') }).then(function (vals) {
+			if (S.dead || S.locked) { S.polling = false; return; }
 			var changed = false;
 			Object.keys(vals).forEach(function (id) {
 				var a = S.values[id];
@@ -2570,6 +2673,7 @@
 			S.polling = false;
 		}).catch(function (e) {
 			S.polling = false;
+			if (S.dead || S.locked) { return; }
 			if (e && e.session) { lockSession(e.message); return; }
 			status(false);
 		});
@@ -2646,6 +2750,7 @@
 			if (!document.hidden) { keepAwake(); }
 		});
 		listen(document, 'keydown', function (e) {
+			if (S.locked || S.dead) { return; }
 			var k = (e.key || '').toLowerCase();
 			if ((k === 'k' && (e.ctrlKey || e.metaKey)) || (k === '/' && !/^(input|textarea)$/i.test((e.target.tagName || '')))) {
 				e.preventDefault();
@@ -2674,6 +2779,7 @@
 			schedule();
 			poll();
 		}).catch(function (e) {
+			if (S.dead || S.locked) { return; }
 			if (e && e.session) { lockSession(e.message); return; }
 			root.innerHTML = '<div class="hb-empty hb-empty--error">Impossible de charger le tableau de bord.<br>' +
 				esc(e.message) + '</div>';
@@ -2738,7 +2844,7 @@
 	/* Horloge, âge des mesures et résumé : un seul tic partagé par le
 	   démarrage et la reprise après bfcache. */
 	function clockTick() {
-		if (S.dead) { return; }
+		if (S.dead || S.locked) { return; }
 		if (!S.dragging && S.active !== 'charts') { refreshTiles(); }
 		var c = document.getElementById('hb-clock');
 		if (!c) { return; }
