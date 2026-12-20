@@ -2427,12 +2427,13 @@
 		if (!root) { return false; }
 		S.root = root;
 		API = root.getAttribute('data-api');
-		/* Tableau de bord : le slug vient du shell (paramètre ?b=). Il est
+		/* Tableau de bord : la référence résolue vient du shell (identifiant
+		   du tableau, ou à défaut paramètre ?b= transmis tel quel). Il est
 		   ajouté à chaque appel, donc lecture et écriture visent le même
 		   tableau — c'est le serveur qui vérifie ensuite l'appartenance. */
-		var boardSlug = root.getAttribute('data-board') || '';
-		if (boardSlug) {
-			API += (API.indexOf('?') >= 0 ? '&' : '?') + 'b=' + encodeURIComponent(boardSlug);
+		var boardRef = root.getAttribute('data-board') || '';
+		if (boardRef) {
+			API += (API.indexOf('?') >= 0 ? '&' : '?') + 'b=' + encodeURIComponent(boardRef);
 		}
 		CFG_URL = root.getAttribute('data-config') || '';
 		EXIT_URL = root.getAttribute('data-exit') || '';
@@ -2941,6 +2942,10 @@
 		var keepLive = !!(liveOwner && liveOwner !== S.root &&
 			document.documentElement.contains(liveOwner));
 		if (!keepLive) { document.body.classList.remove('hb-live', 'hb-live-full'); }
+		/* La référence globale appartient à son propriétaire : quand celui-ci
+		   est détruit, libérer la racine détachée. Une référence déjà posée
+		   par la vue qui remplace celle-ci n'est pas concernée. */
+		if (liveOwner && liveOwner === S.root) { window[LIVE_KEY] = null; }
 		if (S.sheet) { closeSheet(); }
 		/* N'enlève que le voile créé par cette instance : un voile posé par
 		   la vue qui a remplacé celle-ci ne lui appartient pas. */

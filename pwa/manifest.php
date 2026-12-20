@@ -19,15 +19,26 @@ if (isConnect()) {
 /* Manifeste lié au tableau demandé : sans cela, une PWA installée depuis
    « Mur du salon?b=mur » redémarrait toujours sur le tableau par défaut.
    (Plusieurs installations qui partagent le même start_url peuvent aussi être
-   prises l'une pour l'autre par le navigateur.) */
+   prises l'une pour l'autre par le navigateur.) La référence transmise est
+   l'identifiant résolu : un slug réattribué ou un ancien slug numérique ne
+   doit pas changer le tableau au redémarrage. */
 $startUrl = './index.php';
 $appId = './index.php';
 if (isConnect() && isset($_GET['b']) && is_string($_GET['b']) && $_GET['b'] !== '') {
-	$hbBoard = homeboard::board((string) $_GET['b']);
-	if (is_array($hbBoard) && !empty($hbBoard['slug'])) {
-		$ref = rawurlencode((string) $hbBoard['slug']);
-		$startUrl = './index.php?b=' . $ref;
-		$appId = './index.php?b=' . $ref;
+	try {
+		$hbBoard = homeboard::board((string) $_GET['b']);
+		if (is_array($hbBoard) && !empty($hbBoard['id'])) {
+			$ref = rawurlencode((string) (int) $hbBoard['id']);
+			$startUrl = './index.php?b=' . $ref;
+			$appId = './index.php?b=' . $ref;
+		}
+	} catch (homeboardException $e) {
+		/* Tableau réattribué ou retiré : manifeste générique, sans référence,
+		   pour que le démarrage retombe sur le tableau par défaut au lieu
+		   de produire une exception. */
+		http_response_code(200);
+		$startUrl = './index.php';
+		$appId = './index.php';
 	}
 }
 

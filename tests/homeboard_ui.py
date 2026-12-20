@@ -633,6 +633,7 @@ def check_live_ownership(browser, w, h):
     assert page.evaluate('window.__hbInstances.length === 2'), (w, 'B not mounted')
     assert page.evaluate('window.__hbInstances[0].S.dead === true'), (w, 'A alive')
     assert page.evaluate("document.body.classList.contains('hb-live') && document.body.classList.contains('hb-live-full')"), (w, 'old destroy stripped fullscreen')
+    assert page.evaluate('window.__homeboardLiveRoot === window.__hbInstances[1].root()'), (w, 'A destroy cleared B live root')
     page.wait_for_function("window.__hbInstances[1].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
     assert page.evaluate("document.body.classList.contains('hb-live') && document.body.classList.contains('hb-live-full')"), (w, 'B fullscreen')
 
@@ -640,8 +641,38 @@ def check_live_ownership(browser, w, h):
     assert page.evaluate('window.__hbInstances.length === 3'), (w, 'C not mounted')
     assert page.evaluate('window.__hbInstances[1].S.dead === true'), (w, 'B alive')
     assert page.evaluate("document.body.classList.contains('hb-live') && !document.body.classList.contains('hb-live-full')"), (w, 'C non full')
+    assert page.evaluate('window.__homeboardLiveRoot === window.__hbInstances[2].root()'), (w, 'B destroy cleared C live root')
     page.wait_for_function("window.__hbInstances[2].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
     assert page.evaluate("document.body.classList.contains('hb-live') && !document.body.classList.contains('hb-live-full')"), (w, 'B destroy altered C classes')
+    # P3 — la référence globale ne doit pas survivre à la destruction de son
+    # propriétaire (dernière racine détachée).
+    page.evaluate('window.__hbInstances[2].destroy()')
+    assert page.evaluate('window.__homeboardLiveRoot === null'), (w, 'stale live root after owner destroy')
+    assert not errors, errors
+    page.close()
+
+
+def check_board_reference(browser, w, h):
+    # P2 — la référence résolue (identifiant) lue dans data-board est
+    # transmise telle quelle à l'API, sans être retransformée en slug.
+    page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<meta name="viewport" content="width=device-width">'
+                     '<div id="hb-root" data-api="/api.php" data-board="100"></div>')
+    page.evaluate(FETCH_STUB)
+    page.evaluate("""() => {
+      window.__urls = [];
+      var real = window.fetch;
+      window.fetch = function (u, o) {
+        window.__urls.push(String(u));
+        return real(u, o);
+      };
+    }""")
+    page.add_script_tag(content=BOOT_SRC)
+    page.wait_for_selector('.hb-tile', timeout=3000)
+    refs = page.evaluate("window.__urls.map(u => new URL(u, 'http://local.test').searchParams.get('b'))")
+    assert refs and all(r == '100' for r in refs), (w, refs)
     assert not errors, errors
     page.close()
 
@@ -992,6 +1023,9 @@ with sync_playwright() as pw:
         # P1.2 — erreurs HTTP tardives (403, 503, HTML) de la vue remplacée.
         for kind in ('http403', 'http503', 'html'):
             check_late_http_error(browser, w, h, kind)
+
+        # P2 — la référence de tableau résolue est transmise telle quelle.
+        check_board_reference(browser, w, h)
 
         # P3 — plein écran : l'ancienne instance ne dépouille pas la nouvelle.
         check_live_ownership(browser, w, h)
