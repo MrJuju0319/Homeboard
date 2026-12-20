@@ -183,6 +183,7 @@
 	function lockSession(msg) {
 		if (S.locked) { return; }
 		S.locked = true;
+		S.detailCharts = {};
 		clearInterval(S.timer);
 		S.timer = null;
 		S.values = {};
@@ -1446,6 +1447,25 @@
 		renderSheetChart();
 	}
 
+	var HISTORY_TTL = 300000;
+
+	function chartHistory(id, period) {
+		var cache = S.detailCharts;
+		var key = id + '|' + period;
+		var entry = cache[key];
+		if (entry && entry.pending) { return entry.pending; }
+		if (entry && Date.now() - entry.ts < HISTORY_TTL) { return Promise.resolve(entry.data); }
+		var slot = cache[key] = {};
+		slot.pending = api({ action: 'history', cmd_id: id, period: period }).then(function (h) {
+			if (cache[key] === slot) { cache[key] = { ts: Date.now(), data: h }; }
+			return h;
+		}, function (err) {
+			if (cache[key] === slot) { delete cache[key]; }
+			throw err;
+		});
+		return slot.pending;
+	}
+
 	function renderSheetChart() {
 		if (!S.sheet) { return; }
 		var sheet = S.sheet;
@@ -1455,7 +1475,7 @@
 		   ou d'une autre feuille ne doit pas écraser l'affichage courant. */
 		var seq = (sheet.reqSeq = (sheet.reqSeq || 0) + 1);
 		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
-		api({ action: 'history', cmd_id: ch.cmd_id, period: sheet.period }).then(function (h) {
+		chartHistory(ch.cmd_id, sheet.period).then(function (h) {
 			if (S.sheet !== sheet || sheet.reqSeq !== seq) { return; }
 			box.innerHTML = bigChart(h.points);
 			var st = sheet.el.querySelector('[data-stats]');
@@ -1632,8 +1652,6 @@
 		var box = el ? el.querySelector('[data-dchart-body]') : null;
 		var st = S.sheet;
 		if (!box || !t || !t.chart || !st) { return; }
-		var ck = t.chart.cmd_id + '|' + period;
-		var cached = S.detailCharts[ck];
 		var seq = (st.dseq = (st.dseq || 0) + 1);
 		var render = function (h) {
 			box.innerHTML = bigChart(h.points);
@@ -1648,13 +1666,8 @@
 					'<span><b>' + fmt(h.last, undefined) + '</b> dernier</span>';
 			}
 		};
-		if (cached && (Date.now() - cached.ts) < 300000) {
-			render(cached.data);
-			return;
-		}
 		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
-		api({ action: 'history', cmd_id: t.chart.cmd_id, period: period }).then(function (h) {
-			S.detailCharts[ck] = { ts: Date.now(), data: h };
+		chartHistory(t.chart.cmd_id, period).then(function (h) {
 			if (S.sheet !== st || st.dseq !== seq || st.kind !== 'detail') { return; }
 			render(h);
 		}).catch(function (e) {
@@ -2632,6 +2645,7 @@
 	function destroy() {
 		if (S.dead) { return; }
 		S.dead = true;
+		S.detailCharts = {};
 		clearInterval(S.timer);
 		clearInterval(S.clockTimer);
 		clearInterval(wall.clockTimer);
