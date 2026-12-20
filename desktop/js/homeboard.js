@@ -1402,7 +1402,7 @@
 		focusDialog(panel, '.hb-seg--prefs button');
 	}
 
-	function openSheet(ch) {
+	function openSheet(ch, initialPeriod) {
 		closeSheet();
 		rememberFocus();
 		var el = document.createElement('div');
@@ -1424,7 +1424,11 @@
 			'<div class="hb-sheet__stats" data-stats></div>' +
 			'</div>';
 		document.body.appendChild(el);
-		S.sheet = { el: el, ch: ch, period: 'day' };
+		var period = initialPeriod === 'week' || initialPeriod === 'month' ? initialPeriod : 'day';
+		S.sheet = { el: el, ch: ch, period: period };
+		Array.prototype.forEach.call(el.querySelectorAll('[data-period]'), function (b) {
+			b.classList.toggle('is-active', b.getAttribute('data-period') === period);
+		});
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
 
@@ -1772,11 +1776,12 @@
 		if (ab && S.sheet && S.sheet.tile && S.sheet.tile.chart) {
 			var tc = S.sheet.tile;
 			var ch = tc.chart;
+			var selectedPeriod = S.sheet.dperiod;
 			closeSheet();
 			openSheet({
 				cmd_id: ch.cmd_id, label: tc.label, room: tc.sub, chart_label: ch.label,
 				unit: ch.unit, value: tc.state.value, tile_id: tc.id, icon: tc.icon
-			});
+			}, selectedPeriod);
 			return;
 		}
 		var b = e.target.closest('[data-act]');
