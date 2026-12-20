@@ -92,8 +92,9 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 				<strong>{{Migration incomplète}}</strong> —
 				{{l'ancienne table des tableaux est toujours présente : la conversion en équipements n'a pas
 				abouti. Les données sont intactes, rien n'a été supprimé.}}
-				{{Les tableaux ne sont pas utilisables tant que la conversion n'est pas terminée ;
-				les tableaux restants seront repris au prochain chargement. Vérifie le journal du plugin (}}<code>homeboard</code>{{) si l'attente persiste.}}
+				{{Les tableaux ne sont pas utilisables tant que la conversion n'est pas terminée.
+				Cette page ne relance pas la conversion : relance la mise à jour du plugin pour qu'elle reprenne.
+				Vérifie le journal du plugin (}}<code>homeboard</code>{{) si l'attente persiste.}}
 			<?php } ?>
 		</div>
 	<?php } ?>

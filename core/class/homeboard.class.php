@@ -190,7 +190,12 @@ class homeboard extends eqLogic {
 			array('homeboard_board'),
 			DB::FETCH_TYPE_ROW
 		);
-		return is_array($row) && (int) $row['n'] > 0;
+		/* false, null ou une ligne sans compteur valide ne sont pas une absence :
+		   l'état de la migration est indéterminé et doit remonter comme tel. */
+		if (!is_array($row) || !array_key_exists('n', $row) || !is_numeric($row['n'])) {
+			throw new Exception('Homeboard : détection de l\'ancienne table impossible');
+		}
+		return (int) $row['n'] > 0;
 	}
 
 	/* Diagnostic administratif : ne lève jamais. Il distingue une migration
@@ -292,8 +297,19 @@ class homeboard extends eqLogic {
 			}
 		}
 		$preexisting = array();
+		$existingSlugs = array();
 		foreach (self::boards() as $b) {
 			$preexisting[(int) $b['id']] = true;
+			$eslug = (string) $b['slug'];
+			if ($eslug !== '') {
+				/* Deux équipements homeboard déjà convertis avec le même slug
+				   rendent la résolution du slug ambiguë : refuser la reprise
+				   plutôt que d'en choisir un au hasard. */
+				if (isset($existingSlugs[$eslug])) {
+					throw new homeboardException('Migration : slugs dupliqués parmi les équipements existants');
+				}
+				$existingSlugs[$eslug] = (int) $b['id'];
+			}
 		}
 		$attachments = DB::Prepare('SELECT DISTINCT eq_id FROM homeboard_tile', array(), DB::FETCH_TYPE_ALL);
 		if (!is_array($attachments)) {
@@ -309,34 +325,88 @@ class homeboard extends eqLogic {
 		$map = array();
 		$hasMarker = false;
 		$invalidMarker = false;
+		/* Marqueur v2 : correspondance par tuile (identifiant de tuile →
+		   eq_id d'origine observé avant le déplacement). Null pour l'ancien
+		   marqueur (tableau seul). */
+		$markerTiles = null;
 		if ($done !== null) {
 			$decoded = json_decode($done, true);
-			$valid = is_array($decoded) && count($decoded) > 0;
-			if ($valid) {
-				foreach ($decoded as $k => $v) {
-					$kOk = is_int($k) || (is_string($k) && ctype_digit($k));
-					$vOk = is_int($v) || (is_string($v) && ctype_digit($v));
-					if (!$kOk || !$vOk || (int) $k <= 0 || (int) $v <= 0) {
-						$valid = false;
-						break;
+			$isV2 = is_array($decoded) && (array_key_exists('boards', $decoded) || array_key_exists('tiles', $decoded));
+			if ($isV2) {
+				$boardsPart = (isset($decoded['boards']) && is_array($decoded['boards'])) ? $decoded['boards'] : null;
+				$tilesPart = (isset($decoded['tiles']) && is_array($decoded['tiles'])) ? $decoded['tiles'] : null;
+				$valid = ($boardsPart !== null && $tilesPart !== null && count($boardsPart) > 0);
+				if ($valid) {
+					foreach ($boardsPart as $k => $v) {
+						$kOk = is_int($k) || (is_string($k) && ctype_digit($k));
+						$vOk = is_int($v) || (is_string($v) && ctype_digit($v));
+						if (!$kOk || !$vOk || (int) $k <= 0 || (int) $v <= 0) {
+							$valid = false;
+							break;
+						}
 					}
 				}
-			}
-			if ($valid) {
-				$hasMarker = true;
-				$seenMarkerTargets = array();
-				foreach ($decoded as $k => $v) {
-					$old = (int) $k;
-					$new = (int) $v;
-					if (isset($seenMarkerTargets[$new])) {
-						throw new homeboardException('Migration : marqueur avec destinations dupliquées');
+				if ($valid) {
+					foreach ($tilesPart as $tk => $tv) {
+						$tkOk = is_int($tk) || (is_string($tk) && ctype_digit($tk));
+						$tvOk = is_int($tv) || (is_string($tv) && ctype_digit($tv));
+						if (!$tkOk || !$tvOk || (int) $tk <= 0 || (int) $tv <= 0) {
+							$valid = false;
+							break;
+						}
 					}
-					$seenMarkerTargets[$new] = true;
-					$map[$old] = $new;
+				}
+				if ($valid) {
+					$hasMarker = true;
+					$seenMarkerTargets = array();
+					foreach ($boardsPart as $k => $v) {
+						$old = (int) $k;
+						$new = (int) $v;
+						if (isset($seenMarkerTargets[$new])) {
+							throw new homeboardException('Migration : marqueur avec destinations dupliquées');
+						}
+						$seenMarkerTargets[$new] = true;
+						$map[$old] = $new;
+					}
+					$markerTiles = array();
+					foreach ($tilesPart as $tk => $tv) {
+						$markerTiles[(int) $tk] = (int) $tv;
+					}
+				} else {
+					log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
+					$invalidMarker = true;
 				}
 			} else {
-				log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
-				$invalidMarker = true;
+				/* Ancien marqueur (tableau seul) : conservé pour les reprises
+				   déjà installées ; la vérification par tuile est alors
+				   impossible et les cas ambigus sont refusés plus bas. */
+				$valid = is_array($decoded) && count($decoded) > 0;
+				if ($valid) {
+					foreach ($decoded as $k => $v) {
+						$kOk = is_int($k) || (is_string($k) && ctype_digit($k));
+						$vOk = is_int($v) || (is_string($v) && ctype_digit($v));
+						if (!$kOk || !$vOk || (int) $k <= 0 || (int) $v <= 0) {
+							$valid = false;
+							break;
+						}
+					}
+				}
+				if ($valid) {
+					$hasMarker = true;
+					$seenMarkerTargets = array();
+					foreach ($decoded as $k => $v) {
+						$old = (int) $k;
+						$new = (int) $v;
+						if (isset($seenMarkerTargets[$new])) {
+							throw new homeboardException('Migration : marqueur avec destinations dupliquées');
+						}
+						$seenMarkerTargets[$new] = true;
+						$map[$old] = $new;
+					}
+				} else {
+					log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
+					$invalidMarker = true;
+				}
 			}
 		}
 		if ($hasMarker) {
@@ -437,10 +507,34 @@ class homeboard extends eqLogic {
 				throw new homeboardException('Migration : reprise ambiguë, déplacement croisé annulé');
 			}
 		}
+		if ($hasMarker && $markerTiles === null) {
+			/* Ancien marqueur sans correspondance par tuile : on ne peut
+			   certifier l'appartenance initiale si un identifiant hérité est
+			   aussi une destination ou un tableau préexistant. Refuser ces
+			   reprises ambiguës plutôt que risquer une fusion. */
+			$targetSet = array();
+			foreach ($moves as $newId) {
+				$targetSet[(int) $newId] = true;
+			}
+			foreach ($moves as $oldId => $newId) {
+				if (isset($targetSet[(int) $oldId]) || isset($preexisting[(int) $oldId])) {
+					throw new homeboardException('Migration : reprise sans correspondance par tuile non certifiable, renommage annulé');
+				}
+			}
+		}
+		if ($hasMarker && $markerTiles !== null) {
+			foreach ($markerTiles as $tileId => $oldEq) {
+				if (!isset($legacyIds[(int) $oldEq]) || !array_key_exists((int) $oldEq, $effective)) {
+					throw new homeboardException('Migration : origine de tuile inconnue dans le marqueur');
+				}
+			}
+			self::verifyMigrationTiles($markerTiles, $effective);
+		}
 		if (count($moves) && !$hasMarker) {
-			/* Un seul UPDATE (CASE) : atomique, et le marqueur est écrit dans la
-			   même transaction que le déplacement. Une reprise ne rejoue donc
-			   jamais un déplacement déjà validé. */
+			/* Un seul UPDATE (CASE) : atomique. La correspondance par tuile
+			   (identifiant de tuile → eq_id d'origine) et le déplacement sont
+			   écrits dans la même transaction : une reprise peut vérifier
+			   chaque rattachement au lieu de supposer qu'il est correct. */
 			$cases = '';
 			$ids = array();
 			foreach ($moves as $oldId => $newId) {
@@ -450,16 +544,38 @@ class homeboard extends eqLogic {
 			$pdo = DB::getConnection();
 			$pdo->beginTransaction();
 			try {
+				$ph = implode(',', array_fill(0, count($ids), '?'));
+				$movedRows = DB::Prepare('SELECT id, eq_id FROM homeboard_tile WHERE eq_id IN (' . $ph . ')', $ids, DB::FETCH_TYPE_ALL);
+				if (!is_array($movedRows)) {
+					throw new Exception('Homeboard : inventaire des tuiles à déplacer impossible');
+				}
+				$origins = array();
+				foreach ($movedRows as $mr) {
+					$tid = (int) $mr['id'];
+					$old = (int) $mr['eq_id'];
+					if (!isset($moves[$old])) {
+						throw new homeboardException('Migration : tuile hors correspondance');
+					}
+					$origins[$tid] = $old;
+				}
+				$marker = array('version' => 2, 'boards' => $moves, 'tiles' => $origins);
+				self::stateSet('migrationTilesDone', json_encode($marker));
 				$stmt = $pdo->prepare('UPDATE homeboard_tile SET eq_id = CASE eq_id' . $cases . ' END WHERE eq_id IN (' . implode(',', $ids) . ')');
 				if ($stmt === false || $stmt->execute() === false) {
 					throw new Exception('Homeboard : déplacement des tuiles impossible');
 				}
-				self::stateSet('migrationTilesDone', json_encode($moves));
+				self::verifyMigrationTiles($origins, $effective);
 				$pdo->commit();
+				$markerTiles = $origins;
 			} catch (Throwable $e) {
 				$pdo->rollBack();
 				throw $e;
 			}
+		}
+		if ($markerTiles !== null) {
+			/* Contrôle par tuile avant le renommage, y compris pour une
+			   reprise : toute tuile mal rattachée ou fusionnée est refusée. */
+			self::verifyMigrationTiles($markerTiles, $effective);
 		}
 		/* Contrôle du rattachement AVANT renommage : si des tuiles pointent
 		   encore vers un ancien identifiant censé avoir été déplacé, la table
@@ -506,6 +622,43 @@ class homeboard extends eqLogic {
 		self::stateSet('migrationTilesDone', '');
 		config::save('migratedEqLogic', 1, self::PLUGIN_ID);
 		log::add(self::PLUGIN_ID, 'info', 'Migration : ' . count($map) . ' tableau(x) converti(s) en équipement(s) homeboard');
+	}
+
+	/* Vérifie que chaque tuile enregistrée dans le marqueur se trouve bien
+	   sur le tableau cible de son origine. Une tuile fusionnée sur le tableau
+	   d'un autre (ou disparue) interdit la reprise et le renommage. */
+	private static function verifyMigrationTiles(array $_origins, array $_effective) {
+		if (!count($_origins)) {
+			return;
+		}
+		$ids = array();
+		foreach (array_keys($_origins) as $tid) {
+			$ids[] = (int) $tid;
+		}
+		$ph = implode(',', array_fill(0, count($ids), '?'));
+		$rows = DB::Prepare('SELECT id, eq_id FROM homeboard_tile WHERE id IN (' . $ph . ')', $ids, DB::FETCH_TYPE_ALL);
+		if (!is_array($rows)) {
+			throw new Exception('Homeboard : contrôle des tuiles migrées impossible');
+		}
+		$current = array();
+		foreach ($rows as $r) {
+			if (isset($r['id'])) {
+				$current[(int) $r['id']] = (int) $r['eq_id'];
+			}
+		}
+		foreach ($_origins as $tid => $oldEq) {
+			$tid = (int) $tid;
+			$oldEq = (int) $oldEq;
+			if (!array_key_exists($oldEq, $_effective)) {
+				throw new homeboardException('Migration : origine de tuile inconnue dans le marqueur');
+			}
+			if (!array_key_exists($tid, $current)) {
+				throw new homeboardException('Migration : tuile de reprise introuvable (' . $tid . ')');
+			}
+			if ($current[$tid] !== (int) $_effective[$oldEq]) {
+				throw new homeboardException('Migration : tuile ' . $tid . ' mal rattachée après migration');
+			}
+		}
 	}
 
 	/* Une installation neuve n'a aucun équipement : on en crée un pour que la
@@ -697,11 +850,14 @@ class homeboard extends eqLogic {
 		if ($ref !== null && $ref !== '') {
 			$b = self::resolveBoard($ref);
 			if (is_array($b)) {
-				/* Le slug ou l'identifiant a déjà désigné un autre tableau dans
-				   cette session (slug réattribué, homonymie) : refuser plutôt
-				   que basculer silencieusement l'écran ouvert. */
+				/* Le slug ou l'identifiant a déjà désigné un autre tableau
+				   dans cette session (slug réattribué, homonymie, ou lien
+				   initialement inconnu replié sur un autre tableau) :
+				   refuser plutôt que basculer silencieusement l'écran. */
 				$known = self::boardRefKnownId($ref);
-				if ($known !== null && $known !== (int) $b['id']) {
+				$fallback = self::fallbackRefId($ref);
+				if (($known !== null && $known !== (int) $b['id'])
+					|| ($fallback !== null && $fallback !== (int) $b['id'])) {
 					throw new homeboardException('403 Tableau de bord changé pour cette référence : ' . $ref);
 				}
 				self::rememberBoardRef($ref, $b);
@@ -723,6 +879,13 @@ class homeboard extends eqLogic {
 			$knownDef = self::knownDefaultBoardId();
 			if ($knownDef !== null && $knownDef !== (int) $def['id']) {
 				throw new homeboardException('403 Tableau de bord par défaut changé');
+			}
+			/* Un lien initialement inconnu qui a bénéficié du repli reste
+			   épinglé sur ce tableau : s'il résout ensuite vers un autre
+			   tableau (slug créé entre-temps), la résolution ci-dessus le
+			   refuse ; s'il reste inconnu, le repli reste stable. */
+			if ($ref !== null && $ref !== '') {
+				self::rememberFallbackRef($ref, $def);
 			}
 			self::rememberDefaultBoard($def);
 		}
@@ -754,6 +917,33 @@ class homeboard extends eqLogic {
 
 	private static function boardRefWasKnown($_ref) {
 		return self::boardRefKnownId($_ref) !== null;
+	}
+
+	/* Références initialement inconnues revenues au tableau par défaut :
+	   épinglées à part pour continuer le repli tant qu'elles restent
+	   inconnues, tout en refusant qu'elles résolvent vers un autre tableau. */
+	private static function rememberFallbackRef($_ref, $_board) {
+		if (!isset($_SESSION) || !is_array($_SESSION)) {
+			return;
+		}
+		if (!isset($_SESSION['homeboard_board_fallbacks']) || !is_array($_SESSION['homeboard_board_fallbacks'])) {
+			$_SESSION['homeboard_board_fallbacks'] = array();
+		}
+		$key = (string) $_ref;
+		if (!isset($_SESSION['homeboard_board_fallbacks'][$key])) {
+			$_SESSION['homeboard_board_fallbacks'][$key] = (int) $_board['id'];
+		}
+	}
+
+	private static function fallbackRefId($_ref) {
+		if (!isset($_SESSION) || !is_array($_SESSION)
+			|| !isset($_SESSION['homeboard_board_fallbacks'])
+			|| !is_array($_SESSION['homeboard_board_fallbacks'])) {
+			return null;
+		}
+		$key = (string) $_ref;
+		return isset($_SESSION['homeboard_board_fallbacks'][$key])
+			? (int) $_SESSION['homeboard_board_fallbacks'][$key] : null;
 	}
 
 	/* Tableau implicite (aucune référence, ou lien périmé) : l'identifiant
@@ -1488,6 +1678,17 @@ class homeboard extends eqLogic {
 		   autre canal serait exposée. */
 		$pilotGt = is_object($_pilot) ? strtoupper((string) $_pilot->getGeneric_type()) : '';
 		$multi = ($pilotGt !== '' && isset($byGt[$pilotGt]) && count($byGt[$pilotGt]) > 1);
+		/* Canaux candidats du même type que le pilote : la correspondance
+		   action→pilote doit rester unique, sinon aucune capacité n'est
+		   exposée. */
+		$pilots = array();
+		if ($multi) {
+			foreach ($byGt[$pilotGt] as $pc) {
+				if ($pc->getType() === 'info') {
+					$pilots[] = $pc;
+				}
+			}
+		}
 		/* Recherche par type générique. Sur un équipement multicanaux (deux
 		   circuits du même type), plusieurs commandes répondent au même critère :
 		   on retient alors celle dont le nom correspond au canal de la commande
@@ -1495,10 +1696,14 @@ class homeboard extends eqLogic {
 		   que de piloter potentiellement le mauvais circuit. */
 		$norm = function ($n) {
 			$n = strtolower(trim((string) $n));
-			return str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç', ' ', '-', '_'),
-				array('e', 'e', 'e', 'e', 'a', 'a', 'c', '', '', ''), $n);
+			$n = str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç'),
+				array('e', 'e', 'e', 'e', 'a', 'a', 'c'), $n);
+			/* Les séparateurs comptent : « Canal-1 » et « Canal 1 » sont deux
+			   canaux distincts, pas deux écritures du même. */
+			$n = preg_replace('/\s+/', ' ', $n);
+			return trim($n);
 		};
-		$find = function ($gts, $type, $pilotName = null, &$ambiguous = null) use ($byGt, $norm, $multi) {
+		$find = function ($gts, $type, $pilotName = null, &$ambiguous = null) use ($byGt, $norm, $multi, $pilots) {
 			if ($ambiguous !== null) {
 				$ambiguous = false;
 			}
@@ -1533,13 +1738,30 @@ class homeboard extends eqLogic {
 						$correlated[] = $c;
 					}
 				}
-				if (count($correlated) === 1) {
-					return $correlated[0];
+				/* Sens pilote→action : une seule action pour ce canal. */
+				if (count($correlated) !== 1) {
+					if ($ambiguous !== null) {
+						$ambiguous = true;
+					}
+					return null;
 				}
-				if ($ambiguous !== null) {
-					$ambiguous = true;
+				/* Sens action→pilote : l'action retenue ne doit correspondre
+				   qu'à ce pilote (deux états homonymes = ambiguïté). */
+				$picked = $correlated[0];
+				$cn = $norm($picked->getName());
+				$pilotMatches = 0;
+				foreach ($pilots as $pc) {
+					if ($norm($pc->getName()) === $cn) {
+						$pilotMatches++;
+					}
 				}
-				return null;
+				if ($pilotMatches !== 1) {
+					if ($ambiguous !== null) {
+						$ambiguous = true;
+					}
+					return null;
+				}
+				return $picked;
 			}
 			if (count($cands) === 1) {
 				return $cands[0];
@@ -1566,8 +1788,15 @@ class homeboard extends eqLogic {
 			return null;
 		};
 		/* Repli quand l'équipement n'a pas de type générique sur ses actions
-		   (fréquent sur les virtuels) : on reconnaît le nom de la commande. */
-		$findByName = function ($patterns) use ($_eq, $norm) {
+		   (fréquent sur les virtuels) : on reconnaît le nom de la commande.
+		   Sur un équipement multicanal, le nom seul ne porte pas de façon
+		   fiable le canal : aucun repli générique sans correspondance
+		   explicite, sinon une action unique « Off » serait exposée aux deux
+		   canaux. */
+		$findByName = function ($patterns) use ($_eq, $norm, $multi) {
+			if ($multi) {
+				return null;
+			}
 			$matches = array();
 			foreach ($_eq->getCmd() as $c) {
 				if ($c->getType() !== 'action') {
@@ -2731,24 +2960,37 @@ class homeboard extends eqLogic {
 		if (count($rows) > 500) {
 			throw new homeboardException('Trop de lignes à importer (500 maximum)');
 		}
-		$rooms = array();
-		$maxRoomPos = 0;
-		foreach (self::rooms(true) as $r) {
-			$rooms[strtolower(trim($r['name']))] = (int) $r['id'];
-			$maxRoomPos = max($maxRoomPos, (int) $r['pos']);
-		}
-		/* Commandes déjà utilisées : un import répété ne doit pas recréer les
-		   tuiles (la vérification de l'interface ne suffit pas). */
-		$existing = array();
-		foreach (DB::Prepare('SELECT cmd_id FROM homeboard_tile WHERE eq_id = ?', array(self::boardId()), DB::FETCH_TYPE_ALL) as $t) {
-			$existing[(int) $t['cmd_id']] = true;
-		}
-		$skipped = 0;
-		$created = 0;
-		$pos = count(self::tiles());
+		$boardId = self::boardId();
 		$db = DB::getConnection();
 		$db->beginTransaction();
 		try {
+			/* Un verrou sur l'équipement du tableau sérialise les imports
+			   concurrents du même tableau. Les doublons sont relus APRÈS le
+			   verrou : un import qui attendait voit les tuiles du précédent. */
+			$lock = DB::Prepare('SELECT id FROM eqLogic WHERE id = ? FOR UPDATE', array($boardId), DB::FETCH_TYPE_ROW);
+			if (!is_array($lock) || !isset($lock['id']) || (int) $lock['id'] !== (int) $boardId) {
+				throw new Exception('Homeboard : verrouillage du tableau pour import impossible');
+			}
+			$rooms = array();
+			$maxRoomPos = 0;
+			foreach (self::rooms(true) as $r) {
+				$rooms[strtolower(trim($r['name']))] = (int) $r['id'];
+				$maxRoomPos = max($maxRoomPos, (int) $r['pos']);
+			}
+			/* Commandes déjà utilisées : un import répété ne doit pas recréer les
+			   tuiles (la vérification de l'interface ne suffit pas). Lecture
+			   verrouillée sous la même transaction que les insertions. */
+			$existing = array();
+			$stored = DB::Prepare('SELECT cmd_id FROM homeboard_tile WHERE eq_id = ? FOR UPDATE', array($boardId), DB::FETCH_TYPE_ALL);
+			if (!is_array($stored)) {
+				throw new Exception('Homeboard : lecture des tuiles existantes impossible');
+			}
+			foreach ($stored as $t) {
+				$existing[(int) $t['cmd_id']] = true;
+			}
+			$skipped = 0;
+			$created = 0;
+			$pos = count($stored);
 			foreach ($rows as $row) {
 				if (!is_array($row) || empty($row['cmd_id'])) {
 					continue;

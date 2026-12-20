@@ -187,6 +187,48 @@ $caps11 = homeboard::caps($p11a, 'light');
 if ($caps11['on'] !== null || $caps11['toggle'] !== null) {
     fwrite(STDERR, "multicanal décoré: bascule étrangère exposée: " . json_encode($caps11) . "\n"); exit(14);
 }
+
+/* « Canal 1 » et « Canal-1 » sont deux canaux distincts malgré la
+   normalisation (casse/accents) : chacun garde sa propre action. */
+$eq12 = new fakeEq(array());
+$p12a = new cmd(110, 'Canal 1', 'LIGHT_STATE', 'info', $eq12);
+$p12b = new cmd(111, 'Canal-1', 'LIGHT_STATE', 'info', $eq12);
+$a12a = new cmd(112, 'Canal 1', 'LIGHT_ON', 'action', $eq12);
+$a12b = new cmd(113, 'Canal-1', 'LIGHT_ON', 'action', $eq12);
+$eq12->cmds = array($p12a, $p12b, $a12a, $a12b);
+$caps12a = homeboard::caps($p12a, 'light');
+if ($caps12a['on'] !== 112 || $caps12a['toggle'] !== null) {
+    fwrite(STDERR, "collision Canal-1: mauvais canal pour Canal 1: " . json_encode($caps12a) . "\n"); exit(34);
+}
+$caps12b = homeboard::caps($p12b, 'light');
+if ($caps12b['on'] !== 113) {
+    fwrite(STDERR, "collision Canal-1: mauvais canal pour Canal-1: " . json_encode($caps12b) . "\n"); exit(35);
+}
+
+/* Sens action→pilote : deux états homonymes normalisés rendent l'action
+   ambiguë, elle ne doit être exposée à aucun des deux. */
+$eq13 = new fakeEq(array());
+$p13a = new cmd(120, 'Canal 1', 'LIGHT_STATE', 'info', $eq13);
+$p13b = new cmd(121, 'CANAL 1', 'LIGHT_STATE', 'info', $eq13);
+$a13 = new cmd(122, 'Canal 1', 'LIGHT_ON', 'action', $eq13);
+$eq13->cmds = array($p13a, $p13b, $a13);
+$caps13 = homeboard::caps($p13a, 'light');
+if ($caps13['on'] !== null || $caps13['toggle'] !== null) {
+    fwrite(STDERR, "corrélation action→pilote ambiguë acceptée: " . json_encode($caps13) . "\n"); exit(36);
+}
+
+/* Action « Off » unique sans type générique sur équipement multicanal :
+   le repli par nom est désactivé, elle n'est exposée à aucun canal. */
+$eq14 = new fakeEq(array());
+$p14a = new cmd(130, 'Canal 1', 'LIGHT_STATE', 'info', $eq14);
+$p14b = new cmd(131, 'Canal 2', 'LIGHT_STATE', 'info', $eq14);
+$off14 = new cmd(132, 'Off', '', 'action', $eq14);
+$eq14->cmds = array($p14a, $p14b, $off14);
+$caps14a = homeboard::caps($p14a, 'light');
+$caps14b = homeboard::caps($p14b, 'light');
+if ($caps14a['off'] !== null || $caps14b['off'] !== null) {
+    fwrite(STDERR, "repli Off multicanal exposé aux deux canaux: " . json_encode(array($caps14a, $caps14b)) . "\n"); exit(37);
+}
 echo "P1.3 OK\n";
 """
 
@@ -416,6 +458,7 @@ class DB {
     const FETCH_TYPE_ALL = 1;
     const FETCH_TYPE_ROW = 3;
     static $legacyExists = false;
+    static $legacyInvalid = false;
     static $legacyRows = array();
     static $state = array();
     static $tiles = array();
@@ -434,6 +477,8 @@ class DB {
             return 1;
         }
         if (strpos($sql, 'SELECT COUNT(*) AS n FROM information_schema.tables') === 0) {
+            if (self::$legacyInvalid === 'string') { return 'invalide'; }
+            if (self::$legacyInvalid) { return false; }
             return array('n' => self::$legacyExists ? 1 : 0);
         }
         if (strpos($sql, 'SELECT * FROM homeboard_board ORDER BY pos, id') === 0) {
@@ -445,6 +490,26 @@ class DB {
             $n = 0;
             foreach (self::$tiles as $t) { if (in_array((int) $t['eq_id'], array_map('intval', $args), true)) { $n++; } }
             return array('n' => $n);
+        }
+        if (strpos($sql, 'SELECT id, eq_id FROM homeboard_tile WHERE eq_id IN (') === 0) {
+            $ids = array_map('intval', $args);
+            $out = array();
+            foreach (self::$tiles as $t) {
+                if (in_array((int) $t['eq_id'], $ids, true)) {
+                    $out[] = array('id' => (int) $t['id'], 'eq_id' => (int) $t['eq_id']);
+                }
+            }
+            return $out;
+        }
+        if (strpos($sql, 'SELECT id, eq_id FROM homeboard_tile WHERE id IN (') === 0) {
+            $ids = array_map('intval', $args);
+            $out = array();
+            foreach (self::$tiles as $t) {
+                if (in_array((int) $t['id'], $ids, true)) {
+                    $out[] = array('id' => (int) $t['id'], 'eq_id' => (int) $t['eq_id']);
+                }
+            }
+            return $out;
         }
         if (strpos($sql, 'SELECT DISTINCT eq_id FROM homeboard_tile') === 0) {
             $seen = array();
@@ -505,7 +570,7 @@ function eqBoard($id, $slug, $name) {
 }
 function resetAll() {
     eqLogic::$all = array(); eqLogic::$nextId = 100;
-    DB::$legacyExists = false; DB::$legacyRows = array(); DB::$state = array(); DB::$tiles = array();
+    DB::$legacyExists = false; DB::$legacyInvalid = false; DB::$legacyRows = array(); DB::$state = array(); DB::$tiles = array();
     DB::$failMove = false; DB::$failRename = false; DB::$snapshot = null; DB::$pdo = null;
     config::$vals = array('migratedEqLogic' => 0);
     homeboardState::$boardsCache = null;
@@ -588,7 +653,9 @@ DB::$tiles = array(31 => tile(31, 300));
 homeboard::migrateBoardsToEqLogic();
 if (DB::$legacyExists || tileEq(31) !== 300) { fwrite(STDERR, "valide: reprise incorrecte\n"); exit(7); }
 
-/* Reprise ambiguë : ne jamais rejouer 1→2→3 ni accepter un marqueur partiel. */
+/* Reprise ambiguë : ne jamais rejouer 1→2→3 ni accepter un marqueur partiel.
+   L'ancien marqueur tableau seul ne permet pas de certifier les tuiles lors
+   d'un déplacement croisé : refus. */
 foreach (array('{cassé', '{"1":2}', '{"1":2,"2":3}') as $marker) {
     resetAll();
     eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
@@ -598,8 +665,8 @@ foreach (array('{cassé', '{"1":2}', '{"1":2,"2":3}') as $marker) {
     DB::$tiles = array(31 => tile(31, 2));
     $blocked = false;
     try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
-    if ($blocked !== ($marker !== '{"1":2,"2":3}') || DB::$legacyExists !== $blocked || tileEq(31) !== 2) {
-        fwrite(STDERR, "reprise ambiguë incorrecte\n"); exit(14);
+    if (!$blocked || !DB::$legacyExists || tileEq(31) !== 2) {
+        fwrite(STDERR, "reprise ambiguë incorrecte (" . $marker . ")\n"); exit(14);
     }
 }
 
@@ -684,16 +751,107 @@ if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !=
 resetAll();
 eqLogic::$all = array(eqBoard(3, 'same', 'Same'));
 DB::$legacyExists = true;
-DB::$legacyRows = array(1 => legacyRow(1, 'same', 'A'), 2 => legacyRow(2, 'same', 'B', 1));
+/* Slugs hérités distincts : l'échec doit venir du marqueur de fusion
+   (deux destinations identiques), pas d'un doublon de slug. */
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
 DB::$state['migrationTilesDone'] = json_encode(array(1 => 3, 2 => 3));
 DB::$tiles = array(85 => tile(85, 3), 86 => tile(86, 3));
 $blocked = false;
+$reason = '';
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; $reason = $e->getMessage(); }
+if (!$blocked || strpos($reason, 'destinations dupliquées') === false
+    || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0) {
+    fwrite(STDERR, "marqueur fusionné: migration non refusée pour la bonne raison (" . $reason . ")\n"); exit(20);
+}
+
+/* 8bis) P1.1 — deux équipements homeboard existants de même slug : la
+   résolution du slug est ambiguë, la reprise doit être refusée. */
+resetAll();
+eqLogic::$all = array(eqBoard(100, 'dup', 'A'), eqBoard(101, 'dup', 'B'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'dup', 'D'));
+DB::$tiles = array(87 => tile(87, 1));
+$blocked = false;
+$reason = '';
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; $reason = $e->getMessage(); }
+if (!$blocked || strpos($reason, 'équipements existants') === false
+    || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0 || tileEq(87) !== 1) {
+    fwrite(STDERR, "slugs existants dupliqués: reprise non refusée (" . $reason . ")\n"); exit(26);
+}
+
+/* 8ter) P1.1 — ancien marqueur valide 1→2, 2→3, slugs distincts, tuiles
+   déjà fusionnées sur 3,3 : l'ancien marqueur ne certifie aucune tuile,
+   la reprise doit être refusée. */
+resetAll();
+eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$state['migrationTilesDone'] = json_encode(array(1 => 2, 2 => 3));
+DB::$tiles = array(88 => tile(88, 3), 89 => tile(89, 3));
+$blocked = false;
 try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0
+    || tileEq(88) !== 3 || tileEq(89) !== 3) {
+    fwrite(STDERR, "marqueur croisé tuiles fusionnées: reprise non refusée\n"); exit(27);
+}
+
+/* 8quater) P1.1 — reprise avec correspondance par tuile durable : le
+   marqueur v2 est écrit dans la transaction du déplacement. Après un
+   renommage raté, les tuiles déjà déplacées sont vérifiées puis la reprise
+   aboutit ; si elles ont été fusionnées entre-temps, elle est refusée. */
+resetAll();
+eqLogic::$nextId = 2;
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$tiles = array(11 => tile(11, 1), 12 => tile(12, 2));
+DB::$failRename = true;
+$threw = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (Throwable $e) { $threw = true; }
+$markerV2 = isset(DB::$state['migrationTilesDone']) ? (string) DB::$state['migrationTilesDone'] : '';
+if (!$threw || !DB::$legacyExists || tileEq(11) !== 2 || tileEq(12) !== 3 || $markerV2 === '') {
+    fwrite(STDERR, "v2: premier passage incomplet (" . tileEq(11) . ',' . tileEq(12) . ")\n"); exit(28);
+}
+DB::$failRename = false;
+homeboard::migrateBoardsToEqLogic();
+if (DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 1
+    || tileEq(11) !== 2 || tileEq(12) !== 3) {
+    fwrite(STDERR, "v2: reprise correcte refusée ou perdue\n"); exit(29);
+}
+
+resetAll();
+eqLogic::$nextId = 2;
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$tiles = array(11 => tile(11, 1), 12 => tile(12, 2));
+DB::$failRename = true;
+try { homeboard::migrateBoardsToEqLogic(); } catch (Throwable $e) {}
+DB::$tiles[11]['eq_id'] = 3; /* fusion simulée après déplacement */
+DB::$failRename = false;
+$blocked = false;
+$reason = '';
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; $reason = $e->getMessage(); }
 if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0) {
-    fwrite(STDERR, "marqueur fusionné: migration non refusée\n"); exit(20);
+    fwrite(STDERR, "v2: fusion de tuiles non refusée (" . $reason . ")\n"); exit(30);
 }
 
 /* 9) P1.4 — détection en erreur : jamais « pas de migration » (indéterminé). */
+foreach (array(true, 'string') as $invalidResult) {
+    resetAll();
+    config::$vals['migratedEqLogic'] = 0;
+    DB::$legacyInvalid = $invalidResult;
+    $threw = false;
+    try { homeboard::legacyTableExists(); } catch (Throwable $e) { $threw = true; }
+    if (!$threw) {
+        fwrite(STDERR, "détection SQL invalide assimilée à une absence: " . var_export($invalidResult, true) . "\n"); exit(31);
+    }
+    if (homeboard::legacyMigrationPending() !== true) {
+        fwrite(STDERR, "détection SQL invalide: migration déclarée absente\n"); exit(32);
+    }
+    $diag = homeboard::legacyMigrationDiagnostic();
+    if (empty($diag['unknown']) || empty($diag['pending'])) {
+        fwrite(STDERR, "détection SQL invalide: état indéterminé non signalé\n"); exit(33);
+    }
+}
 resetAll();
 config::$vals['migratedEqLogic'] = 0;
 homeboardState::$legacyProbe = function () { throw new Exception('connexion perdue'); };
@@ -759,6 +917,7 @@ class log { static function add($_p, $_l, $_m) {} }
 class DB {
     const FETCH_TYPE_ALL = 1;
     const FETCH_TYPE_ROW = 3;
+    static $tiles = null;
     static function Prepare($sql, $args, $mode = self::FETCH_TYPE_ALL) {
         $sql = preg_replace('/\s+/', ' ', trim($sql));
         if (strpos($sql, 'SELECT COUNT(*) AS n FROM information_schema.tables') === 0) { return array('n' => 0); }
@@ -766,6 +925,7 @@ class DB {
             return array(array('id' => 1, 'name' => 'Salon', 'icon' => 'home', 'pos' => 0, 'isVisible' => 1));
         }
         if (strpos($sql, 'SELECT * FROM homeboard_tile WHERE eq_id = ?') === 0) {
+            if (self::$tiles !== null) { return self::$tiles; }
             return array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
                 'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
         }
@@ -810,6 +970,9 @@ class fakeDevice {
     function __construct($cmds = array()) { $this->cmds = $cmds; }
     function getCmd() { return $this->cmds; }
     function hasRight($r) { return true; }
+    function getIsEnable() { return 1; }
+    function getName() { return 'Appareil'; }
+    function getId() { return 1; }
 }
 class scenario {}
 """
@@ -853,7 +1016,201 @@ if (isset($allowed2[21])) {
 $blocked = false;
 try { homeboard::exec(21, null); } catch (homeboardException $e) { $blocked = true; }
 if (!$blocked) { fwrite(STDERR, "multicanal: exec de la bascule étrangère accepté\n"); exit(5); }
+
+/* Collision « Canal 1 » / « Canal-1 » et unique « Off » sans type
+   générique : chaque canal n'autorise que son action, jamais celle de
+   l'autre ni le repli générique. */
+$dev3 = new fakeDevice(array());
+$c1 = new cmd(10, 'Canal 1', 'LIGHT_STATE', 'info', $dev3);
+$c2 = new cmd(20, 'Canal-1', 'LIGHT_STATE', 'info', $dev3);
+$on1 = new cmd(21, 'Canal 1', 'LIGHT_ON', 'action', $dev3);
+$on2 = new cmd(22, 'Canal-1', 'LIGHT_ON', 'action', $dev3);
+$off3 = new cmd(23, 'Off', '', 'action', $dev3);
+$dev3->cmds = array($c1, $c2, $on1, $on2, $off3);
+cmd::$all = array(10 => $c1, 20 => $c2, 21 => $on1, 22 => $on2, 23 => $off3);
+DB::$tiles = array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
+    'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+$allowed3 = homeboard::allowedActions(true);
+if (!isset($allowed3[21]) || isset($allowed3[22]) || isset($allowed3[23])) {
+    fwrite(STDERR, "collision Canal-1: actions autorisées incorrectes: " . json_encode($allowed3) . "\n"); exit(6);
+}
+foreach (array(22, 23) as $forbidden) {
+    $blocked = false;
+    try { homeboard::exec($forbidden, null); } catch (homeboardException $e) { $blocked = true; }
+    if (!$blocked) { fwrite(STDERR, "collision Canal-1: exec accepté pour " . $forbidden . "\n"); exit(7); }
+}
+$GLOBALS['hbSpy'] = array();
+homeboardState::$execSpy = function ($_id, $_v) { $GLOBALS['hbSpy'][] = (int) $_id; };
+homeboard::exec(21, null);
+if ($GLOBALS['hbSpy'] !== array(21)) {
+    fwrite(STDERR, "collision Canal-1: exec du bon canal refusé\n"); exit(8);
+}
+homeboardState::$execSpy = null;
+
+DB::$tiles = array(array('id' => 2, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 20, 'scenario_id' => 0,
+    'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+$allowed3b = homeboard::allowedActions(true);
+if (!isset($allowed3b[22]) || isset($allowed3b[21]) || isset($allowed3b[23])) {
+    fwrite(STDERR, "collision Canal-1 (second canal): actions incorrectes: " . json_encode($allowed3b) . "\n"); exit(9);
+}
+$blocked = false;
+try { homeboard::exec(21, null); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked) { fwrite(STDERR, "collision Canal-1: exec croisé accepté\n"); exit(10); }
 echo "P1.3 allowed OK\n";
+"""
+
+
+# ---------------------------------------------------------------------------
+# P2 — import : relecture des doublons sous verrou par tableau
+# ---------------------------------------------------------------------------
+IMPORT_CORE = r"""<?php
+class config {
+    static $vals = array();
+    static function byKey($k, $p = null, $d = null) { return array_key_exists($k, self::$vals) ? self::$vals[$k] : $d; }
+    static function save($k, $v, $p = null) { self::$vals[$k] = $v; }
+}
+class log { static function add($_p, $_l, $_m) {} }
+class DB {
+    const FETCH_TYPE_ALL = 1;
+    const FETCH_TYPE_ROW = 3;
+    static $tiles = array();
+    static $rooms = array(1 => array('id' => 1, 'name' => 'Salon', 'icon' => 'home', 'pos' => 0, 'isVisible' => 1));
+    static $nextTileId = 100;
+    static $lastInsertId = 0;
+    static $injectOnLock = false;
+    static $events = array();
+    static $snapshot = null;
+    static $pdo = null;
+    static function getConnection() { if (!self::$pdo) { self::$pdo = new FakePdo(); } return self::$pdo; }
+    static function getLastInsertId() { return self::$lastInsertId; }
+    static function Prepare($sql, $args, $mode = self::FETCH_TYPE_ALL) {
+        $sql = preg_replace('/\s+/', ' ', trim($sql));
+        if (strpos($sql, 'SELECT COUNT(*) AS n FROM information_schema.tables') === 0) { return array('n' => 0); }
+        if (strpos($sql, 'SELECT v FROM homeboard_state') === 0) { return array(); }
+        if (strpos($sql, 'INSERT INTO homeboard_state') === 0) { return 1; }
+        if (strpos($sql, 'SELECT id FROM eqLogic WHERE id = ? FOR UPDATE') === 0) {
+            self::$events[] = 'lock';
+            if (self::$injectOnLock) {
+                self::$injectOnLock = false;
+                $id = ++self::$nextTileId;
+                self::$tiles[$id] = array('id' => $id, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 7,
+                    'scenario_id' => 0, 'label' => 'Concurrent', 'kind' => 'sensor', 'icon' => '',
+                    'size' => 'normal', 'isFavorite' => 0, 'pos' => 0);
+                self::$events[] = 'injected:7';
+            }
+            return array('id' => (int) $args[0]);
+        }
+        if (strpos($sql, 'SELECT * FROM homeboard_room') === 0) {
+            return array_values(self::$rooms);
+        }
+        if (strpos($sql, 'SELECT cmd_id FROM homeboard_tile WHERE eq_id = ? FOR UPDATE') === 0) {
+            $out = array();
+            foreach (self::$tiles as $t) {
+                if ((int) $t['eq_id'] === (int) $args[0]) { $out[] = array('cmd_id' => (int) $t['cmd_id']); }
+            }
+            self::$events[] = 'read_existing';
+            return $out;
+        }
+        if (strpos($sql, 'SELECT id FROM homeboard_room WHERE id = ?') === 0) {
+            return isset(self::$rooms[(int) $args[0]]) ? array('id' => (int) $args[0]) : array();
+        }
+        if (strpos($sql, 'INSERT INTO homeboard_tile') === 0) {
+            $id = ++self::$nextTileId;
+            self::$tiles[$id] = array('id' => $id, 'eq_id' => (int) $args[0], 'room_id' => (int) $args[1],
+                'cmd_id' => (int) $args[2], 'scenario_id' => (int) $args[3], 'label' => (string) $args[4],
+                'kind' => (string) $args[5], 'icon' => (string) $args[6], 'size' => (string) $args[7],
+                'isFavorite' => (int) $args[8], 'pos' => (int) $args[9]);
+            self::$lastInsertId = $id;
+            self::$events[] = 'insert:' . (int) $args[2];
+            return 1;
+        }
+        throw new Exception('SQL inattendu : ' . $sql);
+    }
+}
+class FakePdo {
+    public $tx = false;
+    function beginTransaction() { DB::$snapshot = array('tiles' => DB::$tiles); $this->tx = true; DB::$events[] = 'begin'; }
+    function commit() { $this->tx = false; DB::$snapshot = null; DB::$events[] = 'commit'; }
+    function rollBack() { if (DB::$snapshot !== null) { DB::$tiles = DB::$snapshot['tiles']; } $this->tx = false; DB::$snapshot = null; DB::$events[] = 'rollback'; }
+    function inTransaction() { return $this->tx; }
+    function exec($sql) { return 1; }
+    function errorInfo() { return array('HY000', 1, 'simulation'); }
+}
+class eqLogic {
+    static $board = null;
+    static function byType($t) { return self::$board ? array(self::$board) : array(); }
+    static function byId($id) { return (self::$board && (int) self::$board->id === (int) $id) ? self::$board : null; }
+}
+class boardEq extends eqLogic {
+    public $id = 1, $name = 'Tableau', $conf = array('slug' => 't', 'wallMode' => 0, 'wallDelay' => 2, 'wallOled' => 0, 'wallWidgets' => '[]');
+    function getId() { return $this->id; }
+    function getName() { return $this->name; }
+    function getEqType_name() { return 'homeboard'; }
+    function getConfiguration($k = null) { return $this->conf; }
+    function getObject_id() { return 0; }
+    function getIsEnable() { return 1; }
+    function getIsVisible() { return 1; }
+    function hasRight($r) { return true; }
+}
+class cmd {
+    public $id, $name, $gt, $type, $sub, $eq;
+    static $all = array();
+    static function byId($id) { return isset(self::$all[(int) $id]) ? self::$all[(int) $id] : null; }
+    function getId() { return $this->id; }
+    function getName() { return $this->name; }
+    function getGeneric_type() { return $this->gt; }
+    function getType() { return $this->type; }
+    function getSubType() { return $this->sub; }
+    function getEqLogic() { return $this->eq; }
+    function getIsHistorized() { return 0; }
+    function getUnite() { return ''; }
+    function getConfiguration($k, $d = '') { return $d; }
+}
+class fakeDevice {
+    function getCmd() { return array(); }
+    function hasRight($r) { return true; }
+}
+class scenario {}
+"""
+
+IMPORT_SCRIPT = r"""<?php
+require 'plugins/homeboard/core/class/homeboard.class.php';
+eqLogic::$board = new boardEq();
+homeboardState::$boardRef = '1';
+$c7 = new cmd(); $c7->id = 7; $c7->name = 'Mesure 7'; $c7->gt = 'POWER'; $c7->type = 'info'; $c7->sub = 'numeric'; $c7->eq = eqLogic::$board;
+$c8 = new cmd(); $c8->id = 8; $c8->name = 'Mesure 8'; $c8->gt = 'POWER'; $c8->type = 'info'; $c8->sub = 'numeric'; $c8->eq = eqLogic::$board;
+cmd::$all = array(7 => $c7, 8 => $c8);
+
+/* Un import concurrent a déjà inséré la commande 7 pendant l'attente du
+   verrou : la relecture sous verrou doit la voir et l'ignorer. */
+DB::$injectOnLock = true;
+$r = homeboard::importTiles(json_encode(array(array('cmd_id' => 7, 'label' => 'M7', 'room' => 'Salon', 'room_id' => 1))));
+$count7 = 0;
+foreach (DB::$tiles as $t) { if ((int) $t['cmd_id'] === 7) { $count7++; } }
+if ((int) $r['created'] !== 0 || (int) $r['skipped'] !== 1 || $count7 !== 1) {
+    fwrite(STDERR, "import concurrent: doublon créé ou verrou ignoré (" . json_encode($r) . ", n7=$count7)\n"); exit(1);
+}
+if (!in_array('lock', DB::$events, true) || !in_array('injected:7', DB::$events, true)
+    || in_array('insert:7', DB::$events, true)) {
+    fwrite(STDERR, "import concurrent: verrou absent ou insertion prématurée (" . json_encode(DB::$events) . ")\n"); exit(2);
+}
+if (array_search('lock', DB::$events, true) > array_search('injected:7', DB::$events, true)
+    || array_search('injected:7', DB::$events, true) > array_search('read_existing', DB::$events, true)) {
+    fwrite(STDERR, "import concurrent: doublons relus avant le verrou (" . json_encode(DB::$events) . ")\n"); exit(3);
+}
+
+/* Import suivant : la commande 8 est créée normalement. */
+DB::$injectOnLock = false;
+$r2 = homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => 'M8', 'room' => 'Salon', 'room_id' => 1))));
+if ((int) $r2['created'] !== 1 || (int) $r2['skipped'] !== 0) {
+    fwrite(STDERR, "import nominal incorrect: " . json_encode($r2) . "\n"); exit(4);
+}
+/* Rejeu du même import : ignoré. */
+$r3 = homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => 'M8', 'room' => 'Salon', 'room_id' => 1))));
+if ((int) $r3['created'] !== 0 || (int) $r3['skipped'] !== 1) {
+    fwrite(STDERR, "import rejoué non ignoré: " . json_encode($r3) . "\n"); exit(5);
+}
+echo "P2 import OK\n";
 """
 
 
@@ -865,6 +1222,7 @@ def main():
         ('P2.4 sauvegarde groupée', BULK_CORE, BULK_SCRIPT),
         ('P2.5 rapprochement de pièce', SCAN_CORE, SCAN_SCRIPT),
         ('P1.4 migration (doubles)', MIGRATION_CORE, MIGRATION_SCRIPT),
+        ('P2 import sérialisé', IMPORT_CORE, IMPORT_SCRIPT),
     ):
         try:
             run(core, script)

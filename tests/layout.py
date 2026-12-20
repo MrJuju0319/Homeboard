@@ -19,8 +19,10 @@ class DB {
     const FETCH_TYPE_ROW=3;
     static $rooms=0;
     static $legacy=0;
+    static $legacyInvalid=false;
     static function Prepare($sql,$args,$mode) {
         if (strpos($sql,'FROM information_schema.tables') !== false) {
+            if (self::$legacyInvalid) { return false; }
             return ['n' => self::$legacy];
         }
         if (strpos($sql,'FROM homeboard_room WHERE isVisible = 1') !== false) {
@@ -183,4 +185,44 @@ $blocked=false;
 try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '403 ') === 0; }
 if (!$blocked) exit(20);
 echo 'Tableau implicite épinglé; ';
-"""], cwd=base, check=True)
+
+/* P2 — un lien initial inconnu ayant bénéficié du repli est épinglé lui
+   aussi : l'apparition ultérieure d'un tableau portant ce slug ne doit pas
+   faire basculer l'écran ouvert. */
+DB::$legacy=0; config::$migrated=1; $_SESSION=array();
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboardState::$boardRef='';
+homeboard::useBoard('lien-inconnu');
+if (homeboard::boardId() !== 1) exit(21);
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>2,'name'=>'Inconnu','slug'=>'lien-inconnu','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+$blocked=false;
+try { homeboard::useBoard('lien-inconnu'); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '403 ') === 0; }
+if (!$blocked) exit(22);
+echo 'Lien inconnu épinglé; ';
+
+/* P1.4/P2 — résultat SQL faux sur la détection : état indéterminé, accès
+   refusé en 503 (jamais assimilé à une absence de table). */
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboard::useBoard('test');
+DB::$legacyInvalid=true; config::$migrated=0;
+if (!$check503(function () { homeboard::getLayout(); })) {
+    fwrite(STDERR, "détection SQL fausse: accès non refusé en 503\n"); exit(23);
+}
+if (homeboard::legacyMigrationPending() !== true) {
+    fwrite(STDERR, "détection SQL fausse: migration déclarée absente\n"); exit(24);
+}
+$diag = homeboard::legacyMigrationDiagnostic();
+if (empty($diag['unknown']) || empty($diag['pending'])) {
+    fwrite(STDERR, "détection SQL fausse: diagnostic indéterminé manquant\n"); exit(25);
+}
+DB::$legacyInvalid=false;
+echo 'Détection SQL invalide 503 OK; ';
+ """], cwd=base, check=True)
+
+# P3 — le bandeau administratif ne doit plus promettre une reprise au
+# chargement puisque seule la mise à jour du plugin relance la migration.
+page = (Path(__file__).resolve().parent.parent / 'desktop/php/homeboard.php').read_text()
+if 'prochain chargement' in page or 'relance la mise à jour du plugin' not in page:
+    raise SystemExit('bandeau migration: promesse de reprise automatique incorrecte')
+print('Bandeau migration corrigé.')
