@@ -1403,6 +1403,14 @@
 		focusDialog(panel, '.hb-seg--prefs button');
 	}
 
+	function markPeriod(el, attr, period) {
+		Array.prototype.forEach.call(el.querySelectorAll('[' + attr + ']'), function (b) {
+			var active = b.getAttribute(attr) === period;
+			b.classList.toggle('is-active', active);
+			b.setAttribute('aria-pressed', String(active));
+		});
+	}
+
 	function openSheet(ch, initialPeriod) {
 		closeSheet();
 		rememberFocus();
@@ -1427,9 +1435,6 @@
 		document.body.appendChild(el);
 		var period = initialPeriod === 'week' || initialPeriod === 'month' ? initialPeriod : 'day';
 		S.sheet = { el: el, ch: ch, period: period };
-		Array.prototype.forEach.call(el.querySelectorAll('[data-period]'), function (b) {
-			b.classList.toggle('is-active', b.getAttribute('data-period') === period);
-		});
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
 
@@ -1437,9 +1442,6 @@
 			if (e.target.closest('[data-close]')) { closeSheet(); return; }
 			var p = e.target.closest('[data-period]');
 			if (p) {
-				Array.prototype.forEach.call(el.querySelectorAll('[data-period]'), function (b) {
-					b.classList.toggle('is-active', b === p);
-				});
 				S.sheet.period = p.getAttribute('data-period');
 				renderSheetChart();
 			}
@@ -1470,6 +1472,7 @@
 		if (!S.sheet) { return; }
 		var sheet = S.sheet;
 		var ch = sheet.ch;
+		markPeriod(sheet.el, 'data-period', sheet.period);
 		var box = sheet.el.querySelector('[data-chart]');
 		/* Chaque demande porte un numéro : une réponse tardive d'une période
 		   ou d'une autre feuille ne doit pas écraser l'affichage courant. */
@@ -1654,6 +1657,7 @@
 		var box = el ? el.querySelector('[data-dchart-body]') : null;
 		var st = S.sheet;
 		if (!box || !t || !t.chart || !st) { return; }
+		markPeriod(el, 'data-dperiod', period);
 		var seq = (st.dseq = (st.dseq || 0) + 1);
 		var render = function (h) {
 			box.innerHTML = bigChart(h.points);
@@ -1775,9 +1779,6 @@
 			panel.innerHTML = markup;
 			applyFillVars(panel);
 			var cur = S.sheet.dperiod || 'day';
-			Array.prototype.forEach.call(panel.querySelectorAll('[data-dperiod]'), function (b) {
-				b.classList.toggle('is-active', b.getAttribute('data-dperiod') === cur);
-			});
 			detailChartData(panel, t, cur);
 		}
 	}
@@ -1799,9 +1800,6 @@
 		if (dp && S.sheet) {
 			var per = dp.getAttribute('data-dperiod');
 			S.sheet.dperiod = per;
-			Array.prototype.forEach.call(S.sheet.el.querySelectorAll('[data-dperiod]'), function (x) {
-				x.classList.toggle('is-active', x === dp);
-			});
 			detailChartData(S.sheet.el, S.sheet.tile, per);
 			return;
 		}

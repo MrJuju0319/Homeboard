@@ -83,6 +83,20 @@ with sync_playwright() as pw:
         page.evaluate('ui.state.detailCharts["7|week"].ts=0; ui.refresh()')
         check('calls.length === count+1')
         tap('.hb-sheet__close')
+        page.evaluate('ui.open()')
+        tap('[data-dperiod="month"]')
+        for selector in ('data-dperiod','data-period'):
+            if selector == 'data-period':
+                tap('.hb-detail__expand')
+            buttons=page.locator('['+selector+']')
+            assert buttons.evaluate_all('bs=>bs.map(b=>b.getAttribute("aria-pressed"))') == ['false','false','true']
+            assert buttons.evaluate_all('bs=>bs.every(b=>b.offsetWidth>=44 && b.offsetHeight>=44)')
+            check('document.querySelector(".hb-sheet__panel").scrollWidth <= document.querySelector(".hb-sheet__panel").clientWidth+1')
+        tap('.hb-sheet__close')
+        page.evaluate('ui.open()')
+        check('getComputedStyle(document.querySelector(".hb-detail__charthead")).flexWrap === "wrap"')
+        tap('.hb-sheet__close')
+
         check('calls.every(q => q.action === "history")')
         page.close()
         print(w,h,'OK')

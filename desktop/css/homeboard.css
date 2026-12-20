@@ -1654,6 +1654,7 @@ body.hb-asleep {
 
 .hb-detail__charthead {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: 10px;
@@ -1661,6 +1662,8 @@ body.hb-asleep {
 
 .hb-detail__charthead .hb-periods {
 	margin: 0 0 10px;
+	min-width: 0;
+	flex-wrap: wrap;
 }
 
 .hb-detail__expand {
