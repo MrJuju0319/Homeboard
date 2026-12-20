@@ -1474,6 +1474,8 @@
 		/* Chaque demande porte un numéro : une réponse tardive d'une période
 		   ou d'une autre feuille ne doit pas écraser l'affichage courant. */
 		var seq = (sheet.reqSeq = (sheet.reqSeq || 0) + 1);
+		sheet.el.querySelector('[data-stats]').textContent = '';
+		sheet.el.querySelector('[data-value]').textContent = '—';
 		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
 		chartHistory(ch.cmd_id, sheet.period).then(function (h) {
 			if (S.sheet !== sheet || sheet.reqSeq !== seq) { return; }
@@ -1666,6 +1668,7 @@
 					'<span><b>' + fmt(h.last, undefined) + '</b> dernier</span>';
 			}
 		};
+		el.querySelector('[data-dchart-stats]').textContent = '';
 		box.innerHTML = '<div class="hb-chart-empty">Chargement…</div>';
 		chartHistory(t.chart.cmd_id, period).then(function (h) {
 			if (S.sheet !== st || st.dseq !== seq || st.kind !== 'detail') { return; }
