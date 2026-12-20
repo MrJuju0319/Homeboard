@@ -95,7 +95,7 @@ class homeboard extends eqLogic {
 	/* Marqueur clé/valeur de homeboard_state (lecture vide si absent). */
 	private static function stateGet($_key) {
 		$row = DB::Prepare('SELECT v FROM homeboard_state WHERE k = ?', array((string) $_key), DB::FETCH_TYPE_ROW);
-		return is_array($row) ? (string) $row['v'] : null;
+		return isset($row['v']) ? (string) $row['v'] : null;
 	}
 
 	/* Réservé aux tests : pose un marqueur interne sans passer par une
@@ -254,6 +254,7 @@ class homeboard extends eqLogic {
 
 		$map = array();
 		$hasMarker = false;
+		$invalidMarker = false;
 		if ($done !== null) {
 			$decoded = json_decode($done, true);
 			$valid = is_array($decoded) && count($decoded) > 0;
@@ -274,10 +275,29 @@ class homeboard extends eqLogic {
 				}
 			} else {
 				log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
-				$done = null;
+				$invalidMarker = true;
 			}
 		}
-		if (!$hasMarker && count($rows)) {
+		if ($hasMarker) {
+			/* Un marqueur ne stocke que les déplacements. Chaque identité
+			   implicite doit elle aussi correspondre au tableau attendu. */
+			$slugs = array();
+			foreach (self::boards() as $board) {
+				$slugs[(int) $board['id']] = (string) $board['slug'];
+			}
+			$remaining = $map;
+			foreach ($rows as $row) {
+				$id = (int) $row['id'];
+				$target = $map[$id] ?? $id;
+				if (!isset($slugs[$target]) || $slugs[$target] !== (string) $row['slug']) {
+					throw new homeboardException('Migration : correspondance de reprise incohérente');
+				}
+				unset($remaining[$id]);
+			}
+			if ($remaining) {
+				throw new homeboardException('Migration : tableau de reprise inconnu');
+			}
+		} elseif (count($rows)) {
 			$existing = array();
 			foreach (self::boards() as $b) {
 				$existing[(string) $b['slug']] = (int) $b['id'];
@@ -314,6 +334,9 @@ class homeboard extends eqLogic {
 			if ((int) $oldId !== (int) $newId) {
 				$moves[(int) $oldId] = (int) $newId;
 			}
+		}
+		if ($invalidMarker && array_intersect_key($moves, array_flip($moves))) {
+			throw new homeboardException('Migration : reprise ambiguë, déplacement annulé');
 		}
 		if (count($moves) && !$hasMarker) {
 			/* Un seul UPDATE (CASE) : atomique, et le marqueur est écrit dans la

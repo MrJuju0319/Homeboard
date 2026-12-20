@@ -54,6 +54,7 @@ jobs:
       - name: Layout simulé et régressions JavaScript
         run: |
           python3 tests/layout.py
+          python3 tests/backend.py
           node --test tests/*.test.js
 
       - name: Fiches tactiles hors ligne, trois dimensions

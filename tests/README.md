@@ -19,6 +19,7 @@ Depuis la racine, PHP CLI, Node 20+, Python 3 et Chromium :
 
 ```bash
 python3 tests/layout.py
+python3 tests/backend.py
 node --test tests/*.test.js
 python3 -m pip install playwright
 python3 -m playwright install chromium

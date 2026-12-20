@@ -473,7 +473,7 @@ if (DB::$state['migrationTilesDone'] !== '') { fwrite(STDERR, "vide: marqueur no
 
 /* 3) Marqueur valide (reprise après déplacement) : pas de rejeu. */
 resetAll();
-eqLogic::$all = array();
+eqLogic::$all = array(eqBoard(300, 'e', 'E'));
 DB::$legacyExists = true;
 DB::$legacyRows = array(5 => legacyRow(5, 'e', 'E'));
 DB::$state['migrationTilesDone'] = json_encode(array(5 => 300));
@@ -481,9 +481,25 @@ DB::$tiles = array(31 => tile(31, 300));
 homeboard::migrateBoardsToEqLogic();
 if (DB::$legacyExists || tileEq(31) !== 300) { fwrite(STDERR, "valide: reprise incorrecte\n"); exit(7); }
 
+/* Reprise ambiguë : ne jamais rejouer 1→2→3 ni accepter un marqueur partiel. */
+foreach (array('{cassé', '{"1":2}', '{"1":2,"2":3}') as $marker) {
+    resetAll();
+    eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+    DB::$legacyExists = true;
+    DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B'));
+    DB::$state['migrationTilesDone'] = $marker;
+    DB::$tiles = array(31 => tile(31, 2));
+    $blocked = false;
+    try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+    if ($blocked !== ($marker !== '{"1":2,"2":3}') || DB::$legacyExists !== $blocked || tileEq(31) !== 2) {
+        fwrite(STDERR, "reprise ambiguë incorrecte\n"); exit(14);
+    }
+}
+
 /* 4) Marqueur valide mais tuile non rattachée : refus avant renommage. */
 resetAll();
 DB::$legacyExists = true;
+eqLogic::$all = array(eqBoard(301, 'f', 'F'));
 DB::$legacyRows = array(6 => legacyRow(6, 'f', 'F'));
 DB::$state['migrationTilesDone'] = json_encode(array(6 => 301));
 DB::$tiles = array(41 => tile(41, 6));
