@@ -1193,6 +1193,33 @@ foreach ($multiCases as $case) {
 }
 homeboardState::$execSpy = null;
 
+/* Non-régression : thermostat Jeedom réel, monocanal, portant à la fois
+   THERMOSTAT_STATE, THERMOSTAT_STATE_NAME et THERMOSTAT_TEMPERATURE comme
+   pilote de tuile. Ces commandes sont les compléments d'un seul canal :
+   consigne et modes doivent rester exposés. */
+$devT = new fakeDevice(array());
+$tTemp = new cmd(10, 'Température', 'THERMOSTAT_TEMPERATURE', 'info', $devT, 'numeric');
+$tSt = new cmd(11, 'Etat binaire', 'THERMOSTAT_STATE', 'info', $devT, 'binary');
+$tSn = new cmd(12, 'Etat', 'THERMOSTAT_STATE_NAME', 'info', $devT, 'string');
+$tSp = new cmd(13, 'Consigne', 'THERMOSTAT_SETPOINT', 'info', $devT, 'numeric');
+$tSet = new cmd(14, 'Changer consigne', 'THERMOSTAT_SET_SETPOINT', 'action', $devT, 'slider');
+$tMode = new cmd(15, 'Eco', 'THERMOSTAT_SET_MODE', 'action', $devT, 'other');
+$devT->cmds = array($tTemp, $tSt, $tSn, $tSp, $tSet, $tMode);
+cmd::$all = array(10 => $tTemp, 11 => $tSt, 12 => $tSn, 13 => $tSp, 14 => $tSet, 15 => $tMode);
+eqLogic::$board = new boardEq();
+homeboardState::$boardRef = '1';
+DB::$tiles = array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
+    'label' => 'T', 'kind' => 'thermostat', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+$capsT = homeboard::caps($tTemp, 'thermostat');
+if ((int) $capsT['state'] !== 12 || (int) $capsT['temp'] !== 10 || (int) $capsT['setpoint'] !== 13
+    || (int) $capsT['setSetpoint'] !== 14 || count($capsT['modes']) !== 1 || (int) $capsT['modes'][0]['id'] !== 15) {
+    fwrite(STDERR, "thermostat monocanal: capacités perdues: " . json_encode($capsT) . "\n"); exit(70);
+}
+$allowedT = homeboard::allowedActions(true);
+if (!isset($allowedT[14]) || !isset($allowedT[15])) {
+    fwrite(STDERR, "thermostat monocanal: actions refusées: " . json_encode($allowedT) . "\n"); exit(71);
+}
+
 /* Normalisation : « Étage » et « Etage » sont le même canal ; la bascule
    « étage » est ambiguë et refusée. « Canal-1 » reste distinct de
    « Canal 1 ». */

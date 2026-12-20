@@ -1782,17 +1782,46 @@ class homeboard extends eqLogic {
 			return (bool) preg_match('/_(STATE|STATE_NAME)$/', $gt);
 		};
 		$pilots = array();
+		/* Un thermostat Jeedom réel porte à la fois THERMOSTAT_STATE et
+		   THERMOSTAT_STATE_NAME, plus THERMOSTAT_TEMPERATURE : ce sont les
+		   compléments d'un seul canal, pas deux circuits. On ne compte donc
+		   les commandes thermostatiques comme canaux distincts que lorsqu'un
+		   même type générique est présent plusieurs fois. */
+		$channels = 0;
+		$thermoCounts = array();
+		$isThermoPilot = function ($c) {
+			$g = strtoupper(trim((string) $c->getGeneric_type()));
+			return $g === 'THERMOSTAT_STATE' || $g === 'THERMOSTAT_STATE_NAME';
+		};
 		foreach ($_eq->getCmd() as $pc) {
-			if ($isStatePilot($pc)) {
-				$pilots[] = $pc;
+			if (!$isStatePilot($pc)) {
+				continue;
+			}
+			$pilots[] = $pc;
+			if ($isThermoPilot($pc)) {
+				$pg = strtoupper(trim((string) $pc->getGeneric_type()));
+				$thermoCounts[$pg] = isset($thermoCounts[$pg]) ? $thermoCounts[$pg] + 1 : 1;
+			} else {
+				$channels++;
 			}
 		}
 		if (is_object($_pilot) && $_pilot->getType() === 'info' && !in_array($_pilot, $pilots, true)) {
 			/* Le pilote de la tuile fait partie des canaux même si son type
 			   générique n'est pas reconnu comme état. */
 			$pilots[] = $_pilot;
+			$pg = strtoupper(trim((string) $_pilot->getGeneric_type()));
+			if ($pg !== 'THERMOSTAT_TEMPERATURE') {
+				if ($isThermoPilot($_pilot)) {
+					$thermoCounts[$pg] = isset($thermoCounts[$pg]) ? $thermoCounts[$pg] + 1 : 1;
+				} else {
+					$channels++;
+				}
+			}
 		}
-		$multi = count($pilots) > 1;
+		if (count($thermoCounts)) {
+			$channels += max($thermoCounts);
+		}
+		$multi = $channels > 1;
 		/* Recherche par type générique. Sur un équipement multicanaux (deux
 		   circuits distincts), plusieurs commandes répondent au même critère :
 		   on retient alors celle dont le nom correspond au canal de la commande
