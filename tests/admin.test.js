@@ -69,6 +69,8 @@ function makeEnv() {
     };
     const root = element('root');
     const docListeners = {};
+    let adminTiles = [];
+    let tileRows = [];
     const document = {
         getElementById: getEl,
         querySelector(sel) {
@@ -78,7 +80,10 @@ function makeEnv() {
             if (sel === '#hb-scan-table tbody') return scanBody;
             return null;
         },
-        querySelectorAll() { return []; },
+        querySelectorAll(sel) {
+            if (sel === '#hb-tiles tbody tr[data-id]') return tileRows;
+            return [];
+        },
         addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
         removeEventListener(type, fn) {
             const a = docListeners[type]; if (!a) return;
@@ -87,16 +92,25 @@ function makeEnv() {
         dispatch(type, ev) { (docListeners[type] || []).slice().forEach(fn => fn(ev)); }
     };
     const calls = [], alerts = [], scanResolvers = [], importResolvers = [];
+    const saveTileResolvers = [], saveTilesResolvers = [], held = new Set();
     const response = result => ({ json: () => Promise.resolve({ state: 'ok', result }) });
     function fetch(url, opts) {
         const params = new URLSearchParams(opts.body);
         const action = params.get('action');
         calls.push({ action, b: params.get('b'), params: Object.fromEntries(params) });
-        if (action === 'adminData') return Promise.resolve(response({ tiles: [], rooms: [], board: null }));
+        if (action === 'adminData') return Promise.resolve(response({ tiles: adminTiles, rooms: [], board: null }));
         if (action === 'scenarios' || action === 'searchCmd') return Promise.resolve(response([]));
         if (action === 'scan') return new Promise(resolve => scanResolvers.push(r => resolve(response(r))));
         if (action === 'import') return new Promise(resolve => importResolvers.push(r => resolve(response(r))));
-        if (action === 'saveTiles') return Promise.resolve(response({ updated: 0, rejected: 0 }));
+        if (action === 'saveTile' && held.has('saveTile')) {
+            return new Promise(resolve => saveTileResolvers.push(r => resolve(response(r))));
+        }
+        if (action === 'saveTiles') {
+            if (held.has('saveTiles')) {
+                return new Promise(resolve => saveTilesResolvers.push(r => resolve(response(r))));
+            }
+            return Promise.resolve(response({ updated: 0, rejected: 0 }));
+        }
         return Promise.resolve(response({}));
     }
     const window = {};
@@ -116,7 +130,10 @@ function makeEnv() {
     }
     return {
         load, fire, calls, alerts, window, root, document, getEl,
-        scanResolvers, importResolvers, tilesBody, scenesBody, scanBody
+        scanResolvers, importResolvers, saveTileResolvers, saveTilesResolvers, tilesBody, scenesBody, scanBody,
+        hold(action) { held.add(action); },
+        setTiles(tiles) { adminTiles = tiles; },
+        setTileRows(rows) { tileRows = rows; }
     };
 }
 
@@ -185,5 +202,111 @@ test('import : une réponse tardive n’efface pas le scan du nouveau tableau', 
     await flush();
     assert.equal(wrap.style.display, '');
     assert.equal(env.calls.filter(c => c.action === 'adminData').length, adminBefore);
+    assert.equal(env.alerts.length, alertsBefore);
+});
+
+test('import lancé pendant un scan en vol : le retour du scan n’est pas effacé', async () => {
+    const env = makeEnv();
+    const row = (cmd, name) => ({
+        cmd_id: cmd, cmd_name: name, eq_id: 1, eq_name: 'E', room: 'Salon', object: 'Salon',
+        room_id: 1, label: name, kind: 'auto'
+    });
+    env.load({ eqId: 1 });
+    await flush();
+    env.getEl('hb-filter-room').value = '*';
+    /* Modèle du scan précédent, encore affiché. */
+    env.getEl('hb-scan').dispatch('click', {});
+    env.scanResolvers.shift()([row(11, 'Ancien')]);
+    await flush();
+    /* Nouveau scan en vol : l'ancien modèle ne doit plus être importable. */
+    env.getEl('hb-scan').dispatch('click', {});
+    env.getEl('hb-do-import').dispatch('click', {});
+    const imports = env.importResolvers.length;
+    assert.equal(imports, 0);
+    /* Retour du scan en vol, puis d'un éventuel import concurrent. */
+    env.scanResolvers.shift()([row(22, 'Nouveau')]);
+    await flush();
+    if (imports) { env.importResolvers.shift()({ created: 1, skipped: 0 }); await flush(); }
+    const wrap = env.getEl('hb-scan-wrap');
+    assert.equal(wrap.style.display, '');
+    assert.match(env.scanBody.innerHTML, /Nouveau/);
+    assert.equal(env.getEl('hb-do-import').disabled, false);
+});
+
+function pickResult(env, id, label, type) {
+    const item = {
+        getAttribute(a) {
+            if (a === 'data-id') return String(id);
+            if (a === 'data-type') return type || 'info';
+            if (a === 'data-kind') return 'auto';
+            return null;
+        },
+        textContent: label
+    };
+    env.getEl('hb-cmd-results').dispatch('click', {
+        target: { closest: sel => sel === '.hb-search-item[data-id]' ? item : null }
+    });
+}
+
+test('sauvegarde tardive de la tuile A n’efface pas la sélection et le libellé saisis sur B', async () => {
+    const env = makeEnv();
+    env.load({ eqId: 1 });
+    await flush();
+    env.hold('saveTile');
+    pickResult(env, 11, 'Commande A');
+    env.getEl('hb-tile-label').value = 'Libellé A';
+    env.getEl('hb-add-tile').dispatch('click', {});
+    assert.equal(env.saveTileResolvers.length, 1);
+    /* Passage au tableau B et saisie en cours. */
+    env.window.printEqLogic({ id: 2 });
+    await flush();
+    pickResult(env, 22, 'Commande B');
+    env.getEl('hb-tile-label').value = 'Libellé B';
+    const pickedEl = env.getEl('hb-cmd-picked');
+    const pickedHtml = pickedEl.innerHTML;
+    const adminBefore = env.calls.filter(c => c.action === 'adminData' && c.b === '2').length;
+    const alertsBefore = env.alerts.length;
+    env.saveTileResolvers.shift()({});
+    await flush();
+    assert.equal(env.getEl('hb-tile-label').value, 'Libellé B');
+    assert.equal(pickedEl.innerHTML, pickedHtml);
+    assert.match(pickedEl.innerHTML, /Commande B/);
+    assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '2').length, adminBefore);
+    assert.equal(env.alerts.length, alertsBefore);
+});
+
+test('sauvegarde tardive des tuiles A ne recharge pas ni n’efface les saisies de B', async () => {
+    const env = makeEnv();
+    env.hold('saveTiles');
+    env.setTiles([{
+        id: 5, room_id: 0, label: 'Ancien', kind: 'auto', icon: '', size: 'normal',
+        isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+    }]);
+    const fields = {
+        '.hb-t-room': { value: '0' },
+        '.hb-t-label': { value: 'Saisie A' },
+        '.hb-t-kind': { value: 'auto' },
+        '.hb-t-icon': { value: '' },
+        '.hb-t-size': { value: 'normal' },
+        '.hb-t-fav': { checked: false },
+        '.hb-t-pos': { value: '0' }
+    };
+    env.setTileRows([{
+        getAttribute: a => a === 'data-id' ? '5' : null,
+        querySelector: sel => fields[sel] || null
+    }]);
+    env.load({ eqId: 1 });
+    await flush();
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    assert.equal(env.saveTilesResolvers.length, 1);
+    env.window.printEqLogic({ id: 2 });
+    await flush();
+    fields['.hb-t-label'].value = 'Saisie B';
+    const adminBefore = env.calls.filter(c => c.action === 'adminData' && c.b === '2').length;
+    const alertsBefore = env.alerts.length;
+    env.saveTilesResolvers.shift()({ updated: 1, rejected: 0 });
+    await flush();
+    assert.equal(fields['.hb-t-label'].value, 'Saisie B');
+    assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '2').length, adminBefore);
     assert.equal(env.alerts.length, alertsBefore);
 });

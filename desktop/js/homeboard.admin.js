@@ -179,6 +179,7 @@
 		if (!b) { return; }
 		var tr = b.closest('tr[data-scenario]');
 		if (!tr) { return; }
+		var board = HB.eqId, gen = loadSeq;
 		call('saveTile', {
 			id: 0,
 			room_id: document.getElementById('hb-scene-room').value,
@@ -190,7 +191,7 @@
 			isFavorite: 0,
 			pos: HB.tiles.length
 		}).then(function () {
-			if (!alive) { return; }
+			if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
 			ok('{{Scène ajoutée au tableau}}');
 			return loadTiles();
 		}).catch(koAlive);
@@ -386,6 +387,7 @@
 				jeedomUtils.showAlert({ message: '{{Choisis d\'abord une commande Jeedom}}', level: 'danger' });
 				return;
 			}
+			var board = HB.eqId, gen = loadSeq;
 			call('saveTile', {
 				id: 0,
 				room_id: document.getElementById('hb-tile-room').value,
@@ -397,7 +399,7 @@
 				isFavorite: 0,
 				pos: HB.tiles.length
 			}).then(function () {
-				if (!alive) { return; }
+				if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
 				HB.picked = null;
 				pickedEl.style.display = 'none';
 				pickedEl.innerHTML = '';
@@ -438,8 +440,9 @@
 				if (changed) { rows.push(diff); }
 			});
 			if (!rows.length) { ok('{{Aucune modification à enregistrer}}'); return; }
+			var board = HB.eqId, gen = loadSeq;
 			call('saveTiles', { rows: JSON.stringify(rows) }).then(function (res) {
-				if (!alive) { return; }
+				if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
 				if (res.rejected) {
 					jeedomUtils.showAlert({
 						message: res.updated + ' {{tuile(s) enregistrée(s),}} ' + res.rejected + ' {{refusée(s)}}' +
@@ -459,8 +462,9 @@
 		if (!del) { return; }
 		var tr = del.closest('tr[data-id]');
 		if (!tr) { return; }
+		var board = HB.eqId, gen = loadSeq;
 		call('deleteTile', { id: tr.getAttribute('data-id') }).then(function () {
-			if (!alive) { return; }
+			if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
 			return loadTiles();
 		}).catch(koAlive);
 	});
@@ -503,14 +507,20 @@
 	}
 
 	var scanBtn = document.getElementById('hb-scan');
+	var scanPending = false;
+	var importBtn = document.getElementById('hb-do-import');
 	if (scanBtn) {
 		listen(scanBtn, 'click', function () {
 			if (!alive) { return; }
 			scanBtn.disabled = true;
+			if (importBtn) { importBtn.disabled = true; }
+			scanPending = true;
 			scanGen++;
 			/* Un nouveau scan remplace le modèle : un import encore en
-			   vol ne doit plus pouvoir l'effacer à son retour. */
+			   vol ne doit plus pouvoir l'effacer à son retour, et l'ancien
+			   modèle devient inimportable pendant toute la durée du scan. */
 			importGen++;
+			SCAN = [];
 			var gen = scanGen, board = HB.eqId;
 			function current() { return alive && gen === scanGen && board === HB.eqId; }
 			call('scan').then(function (rows) {
@@ -533,7 +543,13 @@
 				renderScan();
 			}).catch(function (e) {
 				if (current()) { ko(e); }
-			}).then(function () { if (current()) { scanBtn.disabled = false; } });
+			}).then(function () {
+				if (current()) {
+					scanBtn.disabled = false;
+					if (importBtn) { importBtn.disabled = false; }
+					scanPending = false;
+				}
+			});
 		});
 	}
 	var filterRoom = document.getElementById('hb-filter-room');
@@ -582,10 +598,11 @@
 		}
 	});
 
-	var importBtn = document.getElementById('hb-do-import');
 	if (importBtn) {
 		listen(importBtn, 'click', function () {
-			if (!alive) { return; }
+			/* Pendant un scan, le modèle affiché est invalidé : aucune
+			   importation de l'ancien modèle ne doit partir. */
+			if (!alive || scanPending) { return; }
 			/* Tout ce qui est coché dans le modèle est importé, même si le
 			   filtre de pièce masque certaines lignes. */
 			var rows = [];
@@ -692,7 +709,9 @@
 		++loadSeq;
 		++scanGen;
 		++importGen;
+		scanPending = false;
 		if (scanBtn) { scanBtn.disabled = false; }
+		if (importBtn) { importBtn.disabled = false; }
 		HB.eqId = Number(id) || 0;
 		/* Contexte neuf : ni sélection de commande, ni scan du tableau précédent. */
 		HB.picked = null;
@@ -719,6 +738,7 @@
 		++loadSeq;
 		++scanGen;
 		++importGen;
+		scanPending = false;
 		clearTimeout(wallTimer);
 		clearTimeout(HB.timer);
 		disposers.splice(0).forEach(function (off) { off(); });
