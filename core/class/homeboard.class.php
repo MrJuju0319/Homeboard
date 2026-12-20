@@ -1157,6 +1157,10 @@ class homeboard extends eqLogic {
 		if (!is_object($eq)) {
 			return $caps;
 		}
+		if (!in_array($_kind, array('light', 'thermostat', 'shutter', 'switch'), true)) {
+			$caps['state'] = (int) $_cmd->getId();
+			return $caps;
+		}
 		$h = self::capsContext($eq);
 		if ($_kind === 'light') {
 			return self::capsLight($h, $_cmd, $caps);
@@ -1167,11 +1171,7 @@ class homeboard extends eqLogic {
 		if ($_kind === 'shutter') {
 			return self::capsShutter($h, $_cmd, $caps);
 		}
-		if ($_kind === 'switch') {
-			return self::capsSwitch($h, $_cmd, $caps);
-		}
-		$caps['state'] = (int) $_cmd->getId();
-		return $caps;
+		return self::capsSwitch($h, $_cmd, $caps);
 	}
 
 	/* Bornes effectives d'une commande (configuration réelle ou valeurs par
@@ -1648,6 +1648,11 @@ class homeboard extends eqLogic {
 	   (pièce cachée, ou équipement sans droit de lecture) reste exécutable
 	   par l'API alors qu'elle n'existe plus à l'écran. */
 	public static function accessibleTiles($_reload = false) {
+		return self::filterAccessibleTiles($_reload, null);
+	}
+
+	/* Seul getLayout fournit les pièces déjà lues, jamais un paramètre client. */
+	private static function filterAccessibleTiles($_reload, $_visibleRooms) {
 		/* Le tableau lui-même a des droits : sans « r » sur l'équipement, ses
 		   tuiles ne sont ni affichées ni exécutables. */
 		self::assertBoardReadable('tuiles');
@@ -1656,7 +1661,7 @@ class homeboard extends eqLogic {
 			return homeboardState::$tilesCache[$bid];
 		}
 		$rooms = array();
-		foreach (self::rooms(false) as $r) {
+		foreach (($_visibleRooms === null ? self::rooms(false) : $_visibleRooms) as $r) {
 			$rooms[(int) $r['id']] = true;
 		}
 		$out = array();
@@ -1897,7 +1902,7 @@ class homeboard extends eqLogic {
 		   apparaître sans pouvoir être exécuté (ou l'inverse). Une tuile sans
 		   pièce, ou d'une pièce masquée, n'apparaît donc nulle part — et
 		   n'ouvre aucun droit. */
-		$tiles = self::accessibleTiles();
+		$tiles = self::filterAccessibleTiles(false, $rooms);
 		$byRoom = array();
 		foreach ($tiles as $t) {
 			$byRoom[(int) $t['room_id']][] = $t;
@@ -1927,12 +1932,16 @@ class homeboard extends eqLogic {
 						if (isset($charts[$tile['chart']['cmd_id']])) {
 							continue;
 						}
-						$chartObj = cmd::byId((int) $tile['chart']['cmd_id']);
-						/* stateOf() : même règle d'indisponibilité que les tuiles
-						   (équipement désactivé → pas d'ancienne valeur affichée). */
-						$chartState = (is_object($chartObj) && $chartObj->getType() === 'info')
-							? self::stateOf($chartObj)
-							: array('value' => '', 'display' => '', 'unavailable' => false);
+						if ((int) $tile['chart']['cmd_id'] === (int) $tile['state']['id']) {
+							$chartState = $tile['state'];
+						} else {
+							$chartObj = cmd::byId((int) $tile['chart']['cmd_id']);
+							/* stateOf() : même règle d'indisponibilité que les tuiles
+							   (équipement désactivé → pas d'ancienne valeur affichée). */
+							$chartState = (is_object($chartObj) && $chartObj->getType() === 'info')
+								? self::stateOf($chartObj)
+								: array('value' => '', 'display' => '', 'unavailable' => false);
+						}
 						$chartVal = $chartState['value'];
 						$charts[$tile['chart']['cmd_id']] = array(
 							'tile_id' => $tile['id'],

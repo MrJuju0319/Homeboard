@@ -1,0 +1,64 @@
+"""Exécute le vrai getLayout en arborescence jetable, sans charger Jeedom."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    core = base / 'core/php/core.inc.php'
+    core.parent.mkdir(parents=True)
+    core.write_text("""<?php
+class config { static function byKey($k,$p,$default) { return $default; } }
+class DB {
+    const FETCH_TYPE_ALL=1;
+    static $rooms=0;
+    static function Prepare($sql,$args,$mode) {
+        if (strpos($sql,'FROM homeboard_room WHERE isVisible = 1') !== false) {
+            self::$rooms++;
+            return [['id'=>1,'name'=>'Salon','icon'=>'home']];
+        }
+        if (strpos($sql,'FROM homeboard_tile WHERE eq_id = ?') !== false && $args === [1]) {
+            $row=['id'=>1,'cmd_id'=>7,'kind'=>'sensor','label'=>'Test','size'=>'s','icon'=>'sensor','isFavorite'=>1];
+            return [$row+['room_id'=>1],$row+['room_id'=>2]];
+        }
+        throw new Exception('SQL inattendu');
+    }
+}
+class eqLogic {
+    static $allowed=true;
+    static $lists=0;
+    static function byId($id) { return new self; }
+    function getEqType_name() { return 'homeboard'; }
+    function getName() { return 'Sonde'; }
+    function getIsEnable() { return 1; }
+    function hasRight($r) { return self::$allowed; }
+    function getCmd() { self::$lists++; return []; }
+}
+class cmd {
+    static $reads=0;
+    static function byId($id) { return $id===7 ? new self : null; }
+    function getId() { return 7; }
+    function getName() { return 'Mesure'; }
+    function getEqLogic() { return new eqLogic; }
+    function getType() { return 'info'; }
+    function getSubType() { return 'numeric'; }
+    function getUnite() { return 'W'; }
+    function getIsHistorized() { return 1; }
+    function execCmd() { return ++self::$reads; }
+}
+""")
+    plugin = base / 'plugins/homeboard/core/class'
+    shutil.copytree('core/class', plugin)
+    subprocess.run(['php','-d','error_reporting=-1','-r',"""
+require 'plugins/homeboard/core/class/homeboard.class.php';
+homeboardState::$boardRef='test';
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+$data=homeboard::getLayout();
+printf("rooms=%d reads=%d lists=%d\\n", DB::$rooms, cmd::$reads, eqLogic::$lists);
+if (count($data['favorites'])!==1 || count($data['charts'])!==1 || count(homeboard::accessibleTiles())!==1) exit(1);
+if ($data['charts'][0]['value']!==$data['favorites'][0]['state']['value']) exit(2);
+if (DB::$rooms!==1 || cmd::$reads!==1 || eqLogic::$lists!==0) exit(3);
+eqLogic::$allowed=false;
+try { homeboard::getLayout(); exit(4); } catch (homeboardException $e) { echo 'Droits OK'; }
+"""], cwd=base, check=True)
