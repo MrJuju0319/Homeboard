@@ -467,11 +467,12 @@
 		scanBtn.addEventListener('click', function () {
 			scanBtn.disabled = true;
 			scanGen++;
-			var gen = scanGen;
+			var gen = scanGen, board = HB.eqId;
+			function current() { return gen === scanGen && board === HB.eqId; }
 			call('scan').then(function (rows) {
 				/* Réponse d'un scan précédent (changement de tableau, second
 				   clic) : ignorée au lieu d'écraser SCAN. */
-				if (gen !== scanGen) { return; }
+				if (!current()) { return; }
 				/* Modèle unique : coche, libellé et type vivent dans SCAN, pas
 				   seulement dans le DOM — un changement de filtre reconstruit le
 				   tableau sans perdre les choix déjà faits. */
@@ -486,7 +487,9 @@
 				});
 				document.getElementById('hb-scan-wrap').style.display = '';
 				renderScan();
-			}).catch(ko).then(function () { scanBtn.disabled = false; });
+			}).catch(function (e) {
+				if (current()) { ko(e); }
+			}).then(function () { if (current()) { scanBtn.disabled = false; } });
 		});
 	}
 	var filterRoom = document.getElementById('hb-filter-room');
@@ -596,8 +599,6 @@
 		return call('adminData').then(function (d) {
 			/* Réponse d'un tableau précédent (changement rapide) : ignorée. */
 			if (seq !== loadSeq) { return; }
-			/* Chargement d'un autre tableau : tout scan en vol devient obsolète. */
-			scanGen++;
 			HB.tiles = d.tiles || [];
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
@@ -607,10 +608,12 @@
 			if (hadRooms !== HB.rooms.length) { refreshRoomSelects(); }
 			renderTiles();
 			return call('scenarios').then(function (list) {
+				if (seq !== loadSeq) { return; }
 				HB.scenes = list || [];
 				renderScenes();
-			}).catch(function () { renderScenes(); });
+			}).catch(function () { if (seq === loadSeq) { renderScenes(); } });
 		}).catch(function (e) {
+			if (seq !== loadSeq) { return; }
 			var tb = document.querySelector('#hb-tiles tbody');
 			if (tb) { tb.innerHTML = '<tr><td colspan="10" class="text-center text-danger">' + esc(e.message) + '</td></tr>'; }
 		});
@@ -632,6 +635,9 @@
 	}
 
 	function applyEqId(id, wallRaw) {
+		++loadSeq;
+		++scanGen;
+		if (scanBtn) { scanBtn.disabled = false; }
 		HB.eqId = Number(id) || 0;
 		/* Contexte neuf : ni sélection de commande, ni scan du tableau précédent. */
 		HB.picked = null;
