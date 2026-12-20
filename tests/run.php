@@ -573,7 +573,12 @@ try {
 	});
 	check('détection en erreur : migration interrompue', $threw);
 	check('détection en erreur : marqueur NON posé', (int) config::byKey('migratedEqLogic', 'homeboard', 0) === 0, 'marqueur=' . config::byKey('migratedEqLogic', 'homeboard', 0));
-	check('détection en erreur : pas de bandeau trompeur', homeboard::legacyMigrationPending() === false);
+	check('détection en erreur : migration indéterminée signalée', homeboard::legacyMigrationPending() === true);
+	$hbDiag = homeboard::legacyMigrationDiagnostic();
+	check('détection en erreur : diagnostic indéterminé', !empty($hbDiag['unknown']) && !empty($hbDiag['pending']));
+	check('détection en erreur : mutations de rattachement suspendues', throwsSomething(function () {
+		homeboard::saveTilesBulk('[]');
+	}));
 } finally {
 	homeboardState::$legacyProbe = null;
 	config::save('migratedEqLogic', $hbInitMarker, 'homeboard');

@@ -75,20 +75,25 @@ $pwaBase = $hbBase . '/plugins/homeboard/pwa/index.php';
 $pwaUrl = $pwaBase . ($hbSlug !== '' ? '?b=' . urlencode($hbSlug) : '');
 $hbRooms = homeboard::rooms(true);
 $hbIcons = homeboard::iconList();
+$hbMigration = homeboard::legacyMigrationDiagnostic();
 ?>
 <?php include_file('desktop', 'homeboard', 'css', homeboard::PLUGIN_ID); ?>
 
 <div class="row row-overflow hb-admin">
-	<?php if (homeboard::legacyMigrationPending()) { ?>
+	<?php if (!empty($hbMigration['pending'])) { ?>
 		<div class="alert alert-warning" style="margin:8px 15px">
 			<i class="fas fa-exclamation-triangle"></i>
-			<strong>{{Migration incomplète}}</strong> —
-			{{l'ancienne table des tableaux est toujours présente : la conversion en équipements n'a pas
-			abouti. Les données sont intactes, rien n'a été supprimé.}}
-			<?php if (count($eqLogics)) { ?>
-				{{Les tableaux déjà convertis sont utilisables ; les autres seront repris au prochain chargement.}}
+			<?php if (!empty($hbMigration['unknown'])) { ?>
+				<strong>{{Migration : état indéterminé}}</strong> —
+				{{la vérification de l'ancienne table a échoué : les tableaux sont suspendus et ne sont pas
+				utilisables tant que la migration n'est pas vérifiée. Aucune donnée n'a été supprimée.
+				Vérifie le journal du plugin (}}<code>homeboard</code>{{) avant de continuer.}}
 			<?php } else { ?>
-				{{Aucun tableau converti : vérifie le journal du plugin (}}<code>homeboard</code>{{) avant de continuer.}}
+				<strong>{{Migration incomplète}}</strong> —
+				{{l'ancienne table des tableaux est toujours présente : la conversion en équipements n'a pas
+				abouti. Les données sont intactes, rien n'a été supprimé.}}
+				{{Les tableaux ne sont pas utilisables tant que la conversion n'est pas terminée ;
+				les tableaux restants seront repris au prochain chargement. Vérifie le journal du plugin (}}<code>homeboard</code>{{) si l'attente persiste.}}
 			<?php } ?>
 		</div>
 	<?php } ?>

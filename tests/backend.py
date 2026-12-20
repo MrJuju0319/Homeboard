@@ -159,6 +159,34 @@ $caps9 = homeboard::caps($pilot9, 'light');
 if ($caps9['on'] !== 81 || $caps9['toggle'] !== 81) {
     fwrite(STDERR, "bascule unique perdue: " . json_encode($caps9) . "\n"); exit(11);
 }
+
+/* Équipement multicanal : deux états distincts et une seule bascule
+   appartenant au second canal. Le premier canal ne doit exposer ni on ni
+   toggle ; le second garde la sienne (corrélation positive). */
+$eq10 = new fakeEq(array());
+$p10a = new cmd(90, 'Canal 1', 'LIGHT_STATE', 'info', $eq10);
+$p10b = new cmd(95, 'Canal 2', 'LIGHT_STATE', 'info', $eq10);
+$tg10 = new cmd(91, 'Canal 2', 'LIGHT_TOGGLE', 'action', $eq10);
+$eq10->cmds = array($p10a, $p10b, $tg10);
+$caps10 = homeboard::caps($p10a, 'light');
+if ($caps10['on'] !== null || $caps10['toggle'] !== null) {
+    fwrite(STDERR, "multicanal: bascule d'un autre canal exposée: " . json_encode($caps10) . "\n"); exit(12);
+}
+$caps10b = homeboard::caps($p10b, 'light');
+if ($caps10b['on'] !== 91 || $caps10b['toggle'] !== 91) {
+    fwrite(STDERR, "multicanal: bascule du bon canal perdue: " . json_encode($caps10b) . "\n"); exit(13);
+}
+
+/* Nom décoré du second canal : jamais rattaché au premier. */
+$eq11 = new fakeEq(array());
+$p11a = new cmd(92, 'Canal 1', 'LIGHT_STATE', 'info', $eq11);
+$p11b = new cmd(96, 'Canal 2', 'LIGHT_STATE', 'info', $eq11);
+$tg11 = new cmd(93, 'Canal 2 Toggle', 'LIGHT_TOGGLE', 'action', $eq11);
+$eq11->cmds = array($p11a, $p11b, $tg11);
+$caps11 = homeboard::caps($p11a, 'light');
+if ($caps11['on'] !== null || $caps11['toggle'] !== null) {
+    fwrite(STDERR, "multicanal décoré: bascule étrangère exposée: " . json_encode($caps11) . "\n"); exit(14);
+}
 echo "P1.3 OK\n";
 """
 
@@ -182,6 +210,9 @@ class DB {
     static function row($r) { return is_array($r) ? $r : array(); }
     static function Prepare($sql, $args, $mode = self::FETCH_TYPE_ALL) {
         $sql = preg_replace('/\s+/', ' ', trim($sql));
+        if (strpos($sql, 'SELECT COUNT(*) AS n FROM information_schema.tables') === 0) {
+            return array('n' => 0);
+        }
         if (strpos($sql, 'SELECT * FROM homeboard_tile WHERE eq_id = ?') === 0) {
             $out = array();
             foreach (self::$tiles as $t) { if ((int) $t['eq_id'] === (int) $args[0]) { $out[] = $t; } }
@@ -415,6 +446,13 @@ class DB {
             foreach (self::$tiles as $t) { if (in_array((int) $t['eq_id'], array_map('intval', $args), true)) { $n++; } }
             return array('n' => $n);
         }
+        if (strpos($sql, 'SELECT DISTINCT eq_id FROM homeboard_tile') === 0) {
+            $seen = array();
+            foreach (self::$tiles as $t) { $seen[(int) $t['eq_id']] = true; }
+            $out = array();
+            foreach (array_keys($seen) as $eqId) { $out[] = array('eq_id' => $eqId); }
+            return $out;
+        }
         throw new Exception('SQL inattendu : ' . $sql);
     }
 }
@@ -472,6 +510,7 @@ function resetAll() {
     config::$vals = array('migratedEqLogic' => 0);
     homeboardState::$boardsCache = null;
     homeboardState::$boardRef = null;
+    homeboardState::$legacyProbe = null;
     log::$lines = array();
 }
 function legacyRow($id, $slug, $name, $pos = 0) {
@@ -616,6 +655,96 @@ if (isset(DB::$state['migrationTilesDone']) && DB::$state['migrationTilesDone'] 
     fwrite(STDERR, "échec: marqueur posé malgré rollback\n"); exit(13);
 }
 
+/* 8) P1.1 — doublons de slug, destinations dupliquées, tuiles orphelines et
+   marqueur décrivant des tuiles déjà fusionnées : refus avant renommage. */
+resetAll();
+eqLogic::$all = array(eqBoard(100, 'dup', 'Existant'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'dup', 'A'), 2 => legacyRow(2, 'dup', 'B', 1));
+DB::$tiles = array(81 => tile(81, 1), 82 => tile(82, 2));
+$blocked = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0
+    || tileEq(81) !== 1 || tileEq(82) !== 2) {
+    fwrite(STDERR, "slugs dupliqués: migration non refusée ou tuiles fusionnées\n"); exit(18);
+}
+
+resetAll();
+eqLogic::$all = array(eqBoard(100, 'a', 'A'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'));
+DB::$tiles = array(83 => tile(83, 1), 84 => tile(84, 77));
+$blocked = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0
+    || tileEq(83) !== 1 || tileEq(84) !== 77) {
+    fwrite(STDERR, "tuile orpheline: renommage effectué ou rattachement modifié\n"); exit(19);
+}
+
+resetAll();
+eqLogic::$all = array(eqBoard(3, 'same', 'Same'));
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'same', 'A'), 2 => legacyRow(2, 'same', 'B', 1));
+DB::$state['migrationTilesDone'] = json_encode(array(1 => 3, 2 => 3));
+DB::$tiles = array(85 => tile(85, 3), 86 => tile(86, 3));
+$blocked = false;
+try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0) {
+    fwrite(STDERR, "marqueur fusionné: migration non refusée\n"); exit(20);
+}
+
+/* 9) P1.4 — détection en erreur : jamais « pas de migration » (indéterminé). */
+resetAll();
+config::$vals['migratedEqLogic'] = 0;
+homeboardState::$legacyProbe = function () { throw new Exception('connexion perdue'); };
+if (homeboard::legacyMigrationPending() !== true) {
+    fwrite(STDERR, "détection en erreur: migration déclarée absente\n"); exit(21);
+}
+$diag = homeboard::legacyMigrationDiagnostic();
+if (empty($diag['unknown']) || empty($diag['pending'])) {
+    fwrite(STDERR, "diagnostic en erreur: état indéterminé non signalé\n"); exit(22);
+}
+
+/* 10) P1.4 — mutations de rattachement et suppression suspendues pendant la
+   migration (y compris quand la détection est indéterminée). */
+$check503 = function ($fn) {
+    try { $fn(); return false; }
+    catch (homeboardException $e) { return strpos($e->getMessage(), '503 ') === 0; }
+    catch (Throwable $e) { return false; }
+};
+$pendingCases = array(
+    'saveTile' => function () { homeboard::saveTile(array()); },
+    'saveTilesBulk' => function () { homeboard::saveTilesBulk('[]'); },
+    'importTiles' => function () { homeboard::importTiles('[]'); },
+    'deleteTile' => function () { homeboard::deleteTile(1); },
+);
+foreach (array('probe', 'table') as $mode) {
+    resetAll();
+    config::$vals['migratedEqLogic'] = 0;
+    if ($mode === 'probe') {
+        homeboardState::$legacyProbe = function () { throw new Exception('connexion perdue'); };
+    } else {
+        DB::$legacyExists = true;
+    }
+    foreach ($pendingCases as $label => $fn) {
+        if (!$check503($fn)) {
+            fwrite(STDERR, "mutation non suspendue ($mode/$label)\n"); exit(23);
+        }
+    }
+    $hb = new homeboard();
+    $hb->id = 700; $hb->name = 'X'; $hb->type = 'homeboard';
+    $hb->conf = array('slug' => 'x', 'wallMode' => 0, 'wallDelay' => 2, 'wallOled' => 0, 'wallWidgets' => '[]');
+    eqLogic::$all = array($hb, eqBoard(701, 'y', 'Y'));
+    DB::$tiles = array(90 => tile(90, 700));
+    if (!$check503(function () use ($hb) { $hb->preRemove(); })) {
+        fwrite(STDERR, "suppression de tableau non suspendue ($mode)\n"); exit(24);
+    }
+    if (!isset(DB::$tiles[90]) || tileEq(90) !== 700) {
+        fwrite(STDERR, "tuiles supprimées pendant la migration ($mode)\n"); exit(25);
+    }
+}
+homeboardState::$legacyProbe = null;
+
 echo "P1.4 OK\n";
 """
 
@@ -708,6 +837,22 @@ if (!isset($allowed[14])) { fwrite(STDERR, "action unique perdue\n"); exit(2); }
 $blocked = false;
 try { homeboard::exec(13, null); } catch (homeboardException $e) { $blocked = true; }
 if (!$blocked) { fwrite(STDERR, "exec de la bascule ambiguë accepté\n"); exit(3); }
+
+/* Équipement multicanal : deux états, une seule bascule sur le second canal.
+   La tuile du premier canal ne doit pas autoriser cette bascule côté serveur. */
+$dev2 = new fakeDevice(array());
+$m1 = new cmd(10, 'Canal 1', 'LIGHT_STATE', 'info', $dev2);
+$m2 = new cmd(20, 'Canal 2', 'LIGHT_STATE', 'info', $dev2);
+$mtg = new cmd(21, 'Canal 2 Toggle', 'LIGHT_TOGGLE', 'action', $dev2);
+$dev2->cmds = array($m1, $m2, $mtg);
+cmd::$all = array(10 => $m1, 20 => $m2, 21 => $mtg);
+$allowed2 = homeboard::allowedActions(true);
+if (isset($allowed2[21])) {
+    fwrite(STDERR, "multicanal: bascule étrangère autorisée côté serveur\n"); exit(4);
+}
+$blocked = false;
+try { homeboard::exec(21, null); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked) { fwrite(STDERR, "multicanal: exec de la bascule étrangère accepté\n"); exit(5); }
 echo "P1.3 allowed OK\n";
 """
 

@@ -34,6 +34,8 @@ class DB {
         throw new Exception('SQL inattendu');
     }
 }
+class scenario {}
+class history { static function all($id, $a, $b) { return []; } }
 class eqLogic {
     static $allowed=true;
     static $enable=1;
@@ -122,4 +124,63 @@ $blocked=false;
 try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '503 ') === 0; }
 if (!$blocked) exit(14);
 echo 'Migration en attente suspendue; ';
+
+/* P1.4 — même suspension pour les lectures, droits et mutations, et lorsque
+   la détection de table héritée échoue (état indéterminé, jamais « à jour »). */
+$check503 = function ($fn) {
+    try { $fn(); return false; }
+    catch (homeboardException $e) { return strpos($e->getMessage(), '503 ') === 0; }
+    catch (Throwable $e) { return false; }
+};
+$matrix = array(
+    'values' => function () { homeboard::values(array(7)); },
+    'history' => function () { homeboard::history(7); },
+    'allowedActions' => function () { homeboard::allowedActions(true); },
+    'accessibleTiles' => function () { homeboard::accessibleTiles(true); },
+    'saveTilesBulk' => function () { homeboard::saveTilesBulk('[]'); },
+    'importTiles' => function () { homeboard::importTiles('[]'); },
+);
+foreach ($matrix as $label => $fn) {
+    if (!$check503($fn)) { fwrite(STDERR, "migration: $label non suspendu\n"); exit(15); }
+}
+homeboardState::$legacyProbe = function () { throw new Exception('connexion perdue'); };
+if (!$check503(function () { homeboard::getLayout(); })) {
+    fwrite(STDERR, "détection en erreur: accès non refusé en 503\n"); exit(16);
+}
+if (homeboard::legacyMigrationPending() !== true) {
+    fwrite(STDERR, "détection en erreur: migration déclarée absente\n"); exit(17);
+}
+$diag = homeboard::legacyMigrationDiagnostic();
+if (empty($diag['unknown']) || empty($diag['pending'])) {
+    fwrite(STDERR, "détection en erreur: diagnostic indéterminé manquant\n"); exit(18);
+}
+homeboardState::$legacyProbe = null;
+echo 'Matrice 503 et détection indéterminée OK; ';
+
+/* P2 — tableau épinglé dans la session : un slug réattribué ou un changement
+   de tableau implicite ne doit pas basculer l'écran ouvert. */
+DB::$legacy=0; config::$migrated=1;
+$_SESSION=array();
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>2,'name'=>'Autre','slug'=>'autre','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboard::useBoard('test');
+homeboard::getLayout();
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Ancien','slug'=>'ancien','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>2,'name'=>'Autre','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+$blocked=false;
+try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '403 ') === 0; }
+if (!$blocked) exit(19);
+echo 'Slug réattribué refusé; ';
+
+$_SESSION=array();
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>2,'name'=>'Autre','slug'=>'autre','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboardState::$boardRef='';
+homeboard::getLayout();
+homeboardState::$boardsCache=[['id'=>2,'name'=>'Autre','slug'=>'autre','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+$blocked=false;
+try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '403 ') === 0; }
+if (!$blocked) exit(20);
+echo 'Tableau implicite épinglé; ';
 """], cwd=base, check=True)
