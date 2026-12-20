@@ -1682,14 +1682,17 @@
 	function openDetail(t) {
 		closeSheet();
 		rememberFocus();
+		var markup = detailHtml(t);
 		var el = document.createElement('div');
 		el.className = 'hb-sheet';
 		el.innerHTML = '<div class="hb-sheet__backdrop" data-close="1"></div>' +
 			'<div class="hb-sheet__panel" role="dialog" aria-modal="true" aria-label="' + esc(t.label) + '">' +
-			detailHtml(t) + '</div>';
+			markup + '</div>';
 		document.body.appendChild(el);
 		applyFillVars(el);
 		S.sheet = { el: el, tile: t, kind: 'detail', dperiod: 'day' };
+		S.sheet.markup = markup;
+		S.sheet.chartId = t.chart && t.chart.cmd_id;
 		document.body.classList.add('hb-noscroll');
 		focusDialog(el, '.hb-sheet__close');
 		detailChartData(el, t, 'day');
@@ -1755,7 +1758,21 @@
 		S.sheet.tile = t;
 		var panel = S.sheet.el.querySelector('.hb-sheet__panel');
 		if (panel) {
-			panel.innerHTML = detailHtml(t);
+			var markup = detailHtml(t);
+			var id = t.chart && t.chart.cmd_id;
+			if (markup === S.sheet.markup && id === S.sheet.chartId) {
+				if (t.chart) {
+					var period = S.sheet.dperiod || 'day';
+					var entry = S.detailCharts[id + '|' + period];
+					if (!entry || (!entry.pending && Date.now() - entry.ts >= HISTORY_TTL)) {
+						detailChartData(panel, t, period);
+					}
+				}
+				return;
+			}
+			S.sheet.markup = markup;
+			S.sheet.chartId = id;
+			panel.innerHTML = markup;
 			applyFillVars(panel);
 			var cur = S.sheet.dperiod || 'day';
 			Array.prototype.forEach.call(panel.querySelectorAll('[data-dperiod]'), function (b) {
@@ -1842,6 +1859,10 @@
 
 	function detailInput(e) {
 		if (!e.target.matches || !e.target.matches('input[type="range"]')) { return; }
+		/* Le curseur vient de déplacer sa valeur dans le DOM sans modifier le
+		   modèle : la signature ne correspond plus, le prochain rendu doit
+		   repartir du modèle (annulation ou refus de la commande). */
+		if (S.sheet) { S.sheet.markup = ''; }
 		setDragging(true);
 		e.target.style.setProperty('--hb-fill', fillPct(e.target) + '%');
 		if (e.target.getAttribute('data-range') === 'setpoint') {

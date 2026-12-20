@@ -68,6 +68,21 @@ with sync_playwright() as pw:
         tap('.hb-sheet__close')
         page.evaluate('waiters.shift().ok(sample); window.hold=false')
         check('!ui.state.sheet')
+        page.evaluate('ui.open()')
+        tap('[data-dperiod="week"]')
+        page.evaluate('''() => {
+          window.oldClose=document.querySelector('.hb-sheet__close');
+          window.oldChart=document.querySelector('[data-dchart-body]').firstElementChild;
+          window.count=calls.length;
+          for(let i=0;i<20;i++) ui.refresh();
+        }''')
+        check('oldClose.isConnected && oldChart.isConnected && calls.length === count')
+        page.evaluate('ui.tile.label="Capteur renommé"; ui.refresh()')
+        check('document.querySelector(".hb-detail__title").textContent === "Capteur renommé"')
+        check('document.querySelector("[data-dperiod].is-active").dataset.dperiod === "week"')
+        page.evaluate('ui.state.detailCharts["7|week"].ts=0; ui.refresh()')
+        check('calls.length === count+1')
+        tap('.hb-sheet__close')
         check('calls.every(q => q.action === "history")')
         page.close()
         print(w,h,'OK')
