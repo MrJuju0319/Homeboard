@@ -59,6 +59,7 @@ BOOT_EXPORT = (
     "  syncAwake: syncAwake, PREFS: PREFS, wake: wake };\n"
 )
 BOOT_SRC = SRC.replace(MARKER, BOOT_EXPORT + MARKER)
+LIVE_SRC = Path('desktop/js/homeboard.live.js').read_text()
 
 TRACK_JS = r'''() => {
   window.__active = [];
@@ -487,6 +488,11 @@ def check_instance_isolation(browser, w, h):
     page.add_script_tag(content=BOOT_SRC)
     page.wait_for_selector('.hb-tile', timeout=3000)
     page.wait_for_function('typeof window.__releaseOld === "function"', timeout=2000)
+    # P2 — le voile mural (classe seule, aucun identifiant) est monté puis
+    # doit disparaître avec l'instance qui l'a créé.
+    page.evaluate('window.__hb.wallSleep()')
+    assert page.evaluate("!!document.querySelector('.hb-sleep') && !document.getElementById('hb-sleep')"), (w, 'wall overlay')
+    assert page.evaluate("document.querySelector('.hb-sleep__w').textContent.length > 0"), (w, 'wall widget')
     page.evaluate("""() => {
       var old = document.getElementById('hb-root');
       var fresh = document.createElement('div');
@@ -498,11 +504,144 @@ def check_instance_isolation(browser, w, h):
     assert page.evaluate('window.__hbInstances[0].S.listeners.length === 0'), (w, 'old listeners')
     assert page.evaluate('window.__homeboardInstance === null'), (w, 'old instance registered')
     assert page.evaluate("!document.getElementById('hb-locked') && !document.querySelector('.hb-sleep')"), (w, 'old overlays')
+    assert page.evaluate("!document.querySelector('.hb-sleep__inner') && !document.querySelector('.hb-sleep__w')"), (w, 'wall markup left')
+    assert page.evaluate("!document.body.innerHTML.includes('Conso') && !document.body.textContent.includes('Conso')"), (w, 'wall measure left')
     assert page.evaluate("!document.body.classList.contains('hb-wall') && !document.body.classList.contains('hb-asleep')"), (w, 'old body classes')
     page.evaluate('window.__releaseOld()')
     page.wait_for_timeout(120)
     assert page.evaluate('!document.body.textContent.includes("99")'), (w, 'late value leaked into new root')
     assert page.evaluate('document.getElementById("hb-root").innerHTML === ""'), (w, 'new root written')
+    assert not errors, errors
+    page.close()
+
+
+def check_late_http_error(browser, w, h, kind):
+    # P1.2 — une erreur HTTP tardive de l'instance remplacée ne doit ni
+    # verrouiller la nouvelle vue, ni purger son résumé, ni poser de voile.
+    page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<meta name="viewport" content="width=device-width"><div id="hb-root" data-api="/api.php"></div>')
+    page.evaluate(FETCH_STUB)
+    page.evaluate("(src) => { window.__hbSrc = src; }", BOOT_SRC)
+    page.evaluate("""(kind) => {
+      window.__realFetch = window.fetch;
+      window.__holdFirstValues = 1;
+      window.__releaseLate = null;
+      window.__lateResponse = function () {
+        if (kind === 'html') {
+          return new Response('<!doctype html><form>connexion</form>',
+            {status: 200, headers: {'Content-Type': 'text/html; charset=utf-8'}});
+        }
+        return new Response('', {status: kind === 'http503' ? 503 : 403,
+          headers: {'Content-Type': 'text/html'}});
+      };
+      window.fetch = function (url, opts) {
+        var u = String(url);
+        if (window.__holdFirstValues > 0 && u.indexOf('action=values') >= 0) {
+          window.__holdFirstValues--;
+          return new Promise(function (ok) {
+            window.__releaseLate = function () { ok(window.__lateResponse()); };
+          });
+        }
+        return window.__realFetch(url, opts);
+      };
+    }""", kind)
+    page.add_script_tag(content=BOOT_SRC)
+    page.wait_for_selector('.hb-tile', timeout=3000)
+    page.wait_for_function('typeof window.__releaseLate === "function"', timeout=2000)
+    # Deuxième vue montée synchrone dans une racine neuve : la première est
+    # détruite tout en gardant sa requête HTTP en vol.
+    page.evaluate("""() => {
+      var old = document.getElementById('hb-root');
+      var fresh = document.createElement('div');
+      fresh.id = 'hb-root';
+      fresh.setAttribute('data-api', '/api.php');
+      old.parentNode.replaceChild(fresh, old);
+      var s = document.createElement('script');
+      s.textContent = window.__hbSrc;
+      document.body.appendChild(s);
+    }""")
+    assert page.evaluate('window.__hbInstances.length === 2'), (w, kind, 'B not mounted')
+    assert page.evaluate('window.__hbInstances[0].S.dead === true'), (w, kind, 'A alive')
+    page.wait_for_function("window.__hbInstances[1].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
+    page.wait_for_function('!window.__hbInstances[1].S.polling', timeout=3000)
+    baseline = """() => {
+      var h = window.__hbInstances[1].S;
+      return !h.locked && !h.dead && Object.keys(h.values).length > 0 &&
+        document.querySelector('#hb-summary').textContent.length > 0 &&
+        document.querySelectorAll('#hb-sections [data-tile]').length > 0;
+    }"""
+    assert page.evaluate(baseline), (w, kind, 'B baseline')
+    # La réponse tardive arrive avec 403, 503 ou du HTML : rien ne doit
+    # toucher la vue active.
+    page.evaluate('window.__releaseLate()')
+    page.wait_for_timeout(150)
+    intact = """() => {
+      var h = window.__hbInstances[1].S;
+      return !h.locked && !h.dead &&
+        !document.getElementById('hb-locked') &&
+        !document.getElementById('hb-root').hasAttribute('inert') &&
+        Object.keys(h.values).length > 0 &&
+        document.querySelector('#hb-summary').textContent.length > 0 &&
+        document.querySelectorAll('#hb-sections [data-tile]').length > 0;
+    }"""
+    assert page.evaluate(intact), (w, kind, 'late HTTP error touched B')
+    assert page.evaluate('window.__hbInstances[0].S.locked === false'), (w, kind, 'old instance locked')
+    # lockSession() doit aussi refuser d'agir pour une instance remplacée.
+    page.evaluate("window.__hbInstances[0].lockSession('tardif')")
+    assert page.evaluate(intact), (w, kind, 'old lockSession touched B')
+    assert page.evaluate('window.__hbInstances[0].S.locked === false'), (w, kind, 'old lockSession accepted')
+    assert not errors, errors
+    page.close()
+
+
+def check_live_ownership(browser, w, h):
+    # P3 — remplacement synchrone : la nouvelle vue exécute d'abord
+    # homeboard.live.js (plein écran), puis homeboard.js détruit l'ancienne.
+    # L'ancienne ne doit pas retirer les classes posées par la nouvelle.
+    page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<meta name="viewport" content="width=device-width"><div id="hb-root" class="hb-app-root" data-api="/api.php" data-full="1"></div>')
+    page.evaluate(FETCH_STUB)
+    page.evaluate("(cfg) => { window.__hbSrc = cfg.boot; window.__liveSrc = cfg.live; }",
+                  {'boot': BOOT_SRC, 'live': LIVE_SRC})
+    page.add_script_tag(content=LIVE_SRC)
+    page.add_script_tag(content=BOOT_SRC)
+    page.wait_for_selector('.hb-tile', timeout=3000)
+    assert page.evaluate("document.body.classList.contains('hb-live') && document.body.classList.contains('hb-live-full')"), (w, 'initial live')
+
+    def replace(full):
+        page.evaluate("""(full) => {
+          var old = document.getElementById('hb-root');
+          var fresh = document.createElement('div');
+          fresh.id = 'hb-root';
+          fresh.className = 'hb-app-root';
+          fresh.setAttribute('data-api', '/api.php');
+          fresh.setAttribute('data-full', full);
+          old.parentNode.replaceChild(fresh, old);
+          var live = document.createElement('script');
+          live.textContent = window.__liveSrc;
+          document.body.appendChild(live);
+          var app = document.createElement('script');
+          app.textContent = window.__hbSrc;
+          document.body.appendChild(app);
+        }""", full)
+
+    replace('1')
+    assert page.evaluate('window.__hbInstances.length === 2'), (w, 'B not mounted')
+    assert page.evaluate('window.__hbInstances[0].S.dead === true'), (w, 'A alive')
+    assert page.evaluate("document.body.classList.contains('hb-live') && document.body.classList.contains('hb-live-full')"), (w, 'old destroy stripped fullscreen')
+    page.wait_for_function("window.__hbInstances[1].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
+    assert page.evaluate("document.body.classList.contains('hb-live') && document.body.classList.contains('hb-live-full')"), (w, 'B fullscreen')
+
+    replace('0')
+    assert page.evaluate('window.__hbInstances.length === 3'), (w, 'C not mounted')
+    assert page.evaluate('window.__hbInstances[1].S.dead === true'), (w, 'B alive')
+    assert page.evaluate("document.body.classList.contains('hb-live') && !document.body.classList.contains('hb-live-full')"), (w, 'C non full')
+    page.wait_for_function("window.__hbInstances[2].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
+    assert page.evaluate("document.body.classList.contains('hb-live') && !document.body.classList.contains('hb-live-full')"), (w, 'B destroy altered C classes')
     assert not errors, errors
     page.close()
 
@@ -849,6 +988,13 @@ with sync_playwright() as pw:
 
         # P1.2 — instance unique : la vue remplacée ne réécrit plus le DOM.
         check_instance_isolation(browser, w, h)
+
+        # P1.2 — erreurs HTTP tardives (403, 503, HTML) de la vue remplacée.
+        for kind in ('http403', 'http503', 'html'):
+            check_late_http_error(browser, w, h, kind)
+
+        # P3 — plein écran : l'ancienne instance ne dépouille pas la nouvelle.
+        check_live_ownership(browser, w, h)
 
         # P3 — verrouillage d'écran : libération du maintien d'écran.
         check_awake_lock(browser, w, h)

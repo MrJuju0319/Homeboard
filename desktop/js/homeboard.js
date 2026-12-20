@@ -13,6 +13,10 @@
 	   document continuaient d'écrire dans le DOM (résumé, tuiles) après le
 	   remplacement de #hb-root. */
 	var INSTANCE_KEY = '__homeboardInstance';
+	/* Propriétaire des classes plein écran posées par homeboard.live.js :
+	   l'ancienne instance encore détruite ne doit pas retirer celles de la
+	   vue qui vient de s'installer. */
+	var LIVE_KEY = '__homeboardLiveRoot';
 
 	/* ------------------------------------------------------------------ */
 	/*  Icônes (viewBox 24x24, trait unique => alignement constant)        */
@@ -128,7 +132,7 @@
 	}
 
 	function api(params, method) {
-		if (S.locked || S.dead) {
+		if (!alive()) {
 			return Promise.reject(new Error(S.locked ? 'Session verrouillée' : 'Application fermée'));
 		}
 		var qs = Object.keys(params).map(function (k) {
@@ -171,6 +175,12 @@
 		};
 		return fetch(url, opts)
 			.then(function (r) {
+				/* Aucune réponse d'une instance remplacée ne doit être traitée,
+				   y compris les erreurs HTTP : ni verrouillage, ni purge, ni
+				   voile sur la vue qui l'a remplacée. */
+				if (!alive()) {
+					throw new Error(S.locked ? 'Session verrouillée' : 'Application fermée');
+				}
 				if (r.status === 401 || r.status === 403 || r.status === 503) {
 					var e1 = new Error(r.status === 503
 						? 'Service indisponible (503) — migration en cours, réessaie plus tard'
@@ -241,6 +251,9 @@
 	   l'écran (tablette partagée), un voile qui invite à se reconnecter. */
 	function lockSession(msg) {
 		if (S.locked) { return; }
+		/* Une instance détrônée refuse de verrouiller : le voile et la purge
+		   appartiennent à la vue active, jamais à celle qui l'a précédée. */
+		if (!alive()) { return; }
 		S.locked = true;
 		/* Le maintien d'écran n'a plus lieu d'être : on relâche le verrou
 		   d'écran déjà accordé (mode mural ou préférence « Écran allumé »). */
@@ -2920,21 +2933,31 @@
 		wake.lock = null;
 		wake.pending = false;
 		document.body.classList.remove('hb-asleep', 'hb-noscroll', 'hb-wall', 'hb-wall-oled',
-			'hb-live', 'hb-live-full', 'hb-d-regular', 'hb-d-compact', 'hb-d-large', 'hb-no-widgets', 'hb-no-sections');
+			'hb-d-regular', 'hb-d-compact', 'hb-d-large', 'hb-no-widgets', 'hb-no-sections');
+		/* Les classes plein écran sont posées par homeboard.live.js pour la
+		   racine courante : les garder si elles appartiennent déjà à la vue
+		   qui remplace celle-ci (scripts exécutés avant la destruction). */
+		var liveOwner = window[LIVE_KEY];
+		var keepLive = !!(liveOwner && liveOwner !== S.root &&
+			document.documentElement.contains(liveOwner));
+		if (!keepLive) { document.body.classList.remove('hb-live', 'hb-live-full'); }
 		if (S.sheet) { closeSheet(); }
 		/* N'enlève que le voile créé par cette instance : un voile posé par
 		   la vue qui a remplacé celle-ci ne lui appartient pas. */
 		if (S.lockEl && S.lockEl.parentNode) { S.lockEl.parentNode.removeChild(S.lockEl); }
 		S.lockEl = null;
-		['hb-search', 'hb-prefs', 'hb-sleep'].forEach(function (id) {
+		['hb-search', 'hb-prefs'].forEach(function (id) {
 			var el = document.getElementById(id);
 			if (el && el.parentNode) { el.parentNode.removeChild(el); }
 		});
+		/* Le voile mural est créé avec une classe seule : le retirer par
+		   référence, pas par identifiant, pour ne laisser aucune mesure. */
+		if (wall.el && wall.el.parentNode) { wall.el.parentNode.removeChild(wall.el); }
+		wall.el = null;
 		if (S.guard) { try { S.guard.disconnect(); } catch (e) {} S.guard = null; }
 		if (window[INSTANCE_KEY] === instanceApi) { window[INSTANCE_KEY] = null; }
 		wall.bound = false;
 		wall.asleep = false;
-		wall.el = null;
 		(S.listeners || []).forEach(function (l) {
 			try { l.target.removeEventListener(l.type, l.fn, l.opts); } catch (e) {}
 		});

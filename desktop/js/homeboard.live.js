@@ -6,7 +6,8 @@
 	var root = document.getElementById('hb-root');
 	if (!root) { return; }
 	document.body.classList.add('hb-live');
-	if (root.getAttribute('data-full') === '1') {
-		document.body.classList.add('hb-live-full');
-	}
+	document.body.classList.toggle('hb-live-full', root.getAttribute('data-full') === '1');
+	/* Propriétaire des classes : une instance précédente détruite après
+	   l'exécution de ce script ne doit pas les retirer. */
+	window.__homeboardLiveRoot = root;
 })();
