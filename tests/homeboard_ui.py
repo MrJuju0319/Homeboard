@@ -49,10 +49,16 @@ ui.open();
 '''
 MAIN_SRC = PRELUDE + MAIN_FIXTURE + "\n})();"
 
-BOOT_SRC = SRC.replace(
-    MARKER,
-    "window.__hb = { S: S, poll: poll, api: api, destroy: destroy, clockTick: clockTick, lockSession: lockSession, wall: wall };\n" + MARKER,
+BOOT_EXPORT = (
+    "window.__hbInstances = window.__hbInstances || [];\n"
+    "window.__hbInstances.push({ S: S, poll: poll, api: api, destroy: destroy,\n"
+    "  lockSession: lockSession, wall: wall, root: function () { return root; } });\n"
+    "window.__hb = { S: S, poll: poll, api: api, destroy: destroy, clockTick: clockTick,\n"
+    "  lockSession: lockSession, wall: wall, wallSleep: wallSleep, openPrefs: openPrefs,\n"
+    "  openDetail: openDetail, openSheet: openSheet, awakeNeeded: awakeNeeded,\n"
+    "  syncAwake: syncAwake, PREFS: PREFS, wake: wake };\n"
 )
+BOOT_SRC = SRC.replace(MARKER, BOOT_EXPORT + MARKER)
 
 TRACK_JS = r'''() => {
   window.__active = [];
@@ -99,23 +105,36 @@ FETCH_STUB = r'''() => {
       headers: {'Content-Type': 'application/json'}});
   }
   function layout() {
+    var sensor = {id:1, kind:'sensor', label:'Capteur', sub:'Sonde', icon:'sensor',
+      caps:{state:8}, state:{id:8, value:2, display:'2', unit:'W'}, chart:{cmd_id:7,label:'Puissance',unit:'W'}};
+    var thermo = {id:3, kind:'thermostat', label:'Chauffage', sub:'Salon', icon:'thermometer',
+      caps:{state:13, temp:10, setpoint:11, setSetpoint:12, spMin:5, spMax:25, spStep:0.25,
+        modes:[{id:21,name:'Confort jour'},{id:22,name:'Éco'}]},
+      state:{id:13, value:1, display:'Confort jour'},
+      extra:{'10':{id:10, value:20, display:'20', unit:'°C', ts:0}}};
     return json({state:'ok', result:{
-      rooms: [{id:1, name:'Salon', icon:'home', tiles:[
-        {id:1, kind:'sensor', label:'Capteur', sub:'Sonde', icon:'sensor',
-         caps:{state:8}, state:{id:8, value:2, display:'2', unit:'W'}, chart:null}
-      ]}],
-      favorites: [], charts: [],
-      home: {homeName:'Maison', showClock:0, refresh:60, wallMode:0}
+      rooms: [{id:1, name:'Salon', icon:'home', tiles:[sensor, thermo]}],
+      favorites: [sensor], charts: [],
+      home: {homeName:'Maison', showClock:0, refresh:60, wallMode:1, wallDelay:60,
+        wallWidgets:[{cmd:21, label:'Conso', unit:'W'}]}
     }});
   }
   window.fetch = function(url, opts) {
     if (window.__mode === 'json403') return Promise.resolve(json({state:'error', result:'403 Droits insuffisants sur ce tableau'}));
+    if (window.__mode === 'json503') return Promise.resolve(json({state:'error', result:'503 Migration des tableaux en attente de validation'}));
+    if (window.__mode === 'http503') return Promise.resolve(new Response('', {status:503, headers:{'Content-Type':'text/html'}}));
     if (window.__mode === 'http403') return Promise.resolve(new Response('', {status:403, headers:{'Content-Type':'text/html'}}));
     if (window.__mode === 'http401') return Promise.resolve(new Response('', {status:401, headers:{'Content-Type':'text/html'}}));
     var u = new URL(url, 'http://local.test');
     var action = u.searchParams.get('action');
     if (action === 'layout') return Promise.resolve(layout());
-    if (action === 'values') return Promise.resolve(json({state:'ok', result:{8:{id:8, value:2, display:'2', unit:'W', ts:0}}}));
+    if (action === 'values') return Promise.resolve(json({state:'ok', result:{
+      8:{id:8, value:2, display:'2', unit:'W', ts:0},
+      10:{id:10, value:20, display:'20', unit:'°C', ts:0},
+      11:{id:11, value:20.25, display:'20,25', unit:'°C', ts:0},
+      13:{id:13, value:1, display:'Confort jour', unit:'', ts:0},
+      21:{id:21, value:12, display:'12', unit:'W', ts:0}
+    }}));
     if (action === 'history') return Promise.resolve(json({state:'ok', result:{points:[[1000000,1],[1060000,2]], min:1, avg:1.5, max:2, last:2, unit:'W'}}));
     return Promise.resolve(json({state:'ok', result:null}));
   };
@@ -164,15 +183,23 @@ def check_lock_page(page, mode, w):
     # tardive ne doit réintroduire aucune mesure, même si le fetch simulé
     # ignore l'abandon.
     page.wait_for_function('!window.__hb.S.polling', timeout=3000)
+    # Le tableau de bord verrouillé contient thermostat, favoris et widgets
+    # de mode mural : tout doit disparaître derrière le voile.
+    assert page.evaluate("window.__hb.S.favorites.length === 1"), (w, mode)
+    assert page.evaluate("!!document.querySelector('.hb-tile--thermostat')"), (w, mode)
+    assert page.evaluate("document.querySelector('#hb-sections').textContent.includes('Favoris')"), (w, mode)
     page.evaluate("""() => {
       window.__realFetch = window.fetch;
-      window.__holdLeft = 1;
+      window.__holdValues = 1;
+      window.__holdHistory = 1;
       window.__heldSig = null;
+      window.__heldHistSig = null;
       window.__releaseLate = null;
+      window.__releaseHistory = null;
       window.fetch = function(url, opts) {
         var u = String(url);
-        if (window.__holdLeft > 0 && u.indexOf('action=values') >= 0) {
-          window.__holdLeft--;
+        if (window.__holdValues > 0 && u.indexOf('action=values') >= 0) {
+          window.__holdValues--;
           if (opts && opts.signal) { window.__heldSig = opts.signal; }
           return new Promise(function(ok) {
             window.__releaseLate = function() {
@@ -181,29 +208,59 @@ def check_lock_page(page, mode, w):
             };
           });
         }
+        if (window.__holdHistory > 0 && u.indexOf('action=history') >= 0) {
+          window.__holdHistory--;
+          if (opts && opts.signal) { window.__heldHistSig = opts.signal; }
+          return new Promise(function(ok) {
+            window.__releaseHistory = function() {
+              ok(new Response(JSON.stringify({state:'ok', result:{points:[[1000000,1],[1060000,2]], min:1, avg:1.5, max:2, last:777, unit:'W'}}),
+                {headers: {'Content-Type': 'application/json'}}));
+            };
+          });
+        }
         return window.__realFetch(url, opts);
       };
     }""")
+    # Mode mural : veille déclenchée, puis polling de widgets en vol.
+    page.evaluate('window.__hb.wallSleep()')
+    assert page.evaluate("window.__hb.wall.asleep && !!document.querySelector('.hb-sleep')"), (w, mode)
+    assert page.evaluate("document.body.classList.contains('hb-asleep')"), (w, mode)
     page.evaluate('window.__hb.poll()')
     page.wait_for_function('typeof window.__releaseLate === "function"', timeout=2000)
-    page.locator('.hb-tile').first.click()
-    page.wait_for_selector('.hb-sheet', timeout=2500)
+    # Détail thermostat : modes et consigne affichés avant le verrouillage.
+    page.evaluate("""() => {
+      var t = null;
+      Object.keys(window.__hb.S.tiles).forEach(function (id) {
+        if (window.__hb.S.tiles[id].kind === 'thermostat') { t = window.__hb.S.tiles[id]; }
+      });
+      window.__hb.openDetail(t);
+    }""")
+    assert page.evaluate("document.querySelectorAll('.hb-sheet .hb-seg__btn[data-act=mode]').length === 2"), (w, mode)
+    assert page.evaluate("!!document.querySelector('.hb-sheet .hb-seg__btn[data-act=mode].is-active')"), (w, mode)
+    assert page.evaluate("!!document.querySelector('.hb-sheet input[data-range=setpoint]')"), (w, mode)
+    # Historique : feuille graphique et requête d'historique en vol.
+    page.evaluate("window.__hb.openSheet({cmd_id:7, label:'Capteur', room:'Sonde · Salon', chart_label:'Puissance', unit:'W'})")
+    page.wait_for_function('typeof window.__releaseHistory === "function"', timeout=2000)
+    assert page.evaluate("!!document.querySelector('.hb-sheet [data-chart]')"), (w, mode)
     page.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))")
     page.wait_for_selector('#hb-search', timeout=1500)
     page.evaluate("(m) => { window.__mode = m; }", mode)
-    page.evaluate("window.__hb.api({action:'values', ids:'8'}).catch(function () {})")
+    page.evaluate("window.__hb.api({action:'values', ids:'8'}).catch(function () { })")
     page.wait_for_selector('#hb-locked', timeout=3000)
     assert page.evaluate('window.__hb.S.locked'), (w, mode)
     assert page.evaluate('window.__heldSig && window.__heldSig.aborted === true'), (w, mode)
-    page.evaluate('window.__releaseLate()')
+    assert page.evaluate('window.__heldHistSig && window.__heldHistSig.aborted === true'), (w, mode)
+    page.evaluate('window.__releaseLate(); window.__releaseHistory()')
     page.wait_for_timeout(60)
     assert page.evaluate('Object.keys(window.__hb.S.values).length === 0'), (w, mode)
     assert page.evaluate('!document.body.textContent.includes("99 W")'), (w, mode)
+    assert page.evaluate('!document.body.textContent.includes("777")'), (w, mode)
     assert page.evaluate('document.querySelector("#hb-summary").textContent === ""'), (w, mode)
     assert page.evaluate("document.querySelector('#hb-sections').textContent.trim() === ''"), (w, mode)
     assert page.evaluate("!document.querySelector('#hb-sections [data-tile]')"), (w, mode)
     assert page.evaluate("!document.querySelector('.hb-sheet')"), (w, mode)
     assert page.evaluate("!document.getElementById('hb-search')"), (w, mode)
+    assert page.evaluate("!document.querySelector('.hb-sleep') && !document.body.classList.contains('hb-asleep')"), (w, mode)
     assert page.evaluate("""(() => {
       var s = window.__hb.S;
       return s.rooms.length === 0 && s.favorites.length === 0 && s.charts.length === 0 &&
@@ -237,7 +294,13 @@ def check_lock_page(page, mode, w):
       var btn = ov.querySelector('.hb-locked__btn');
       return !!btn && !btn.hasAttribute('onclick') && !btn.hasAttribute('style') && !ov.hasAttribute('style');
     })()"""), (w, mode)
-    assert page.evaluate("document.querySelector('#hb-locked').textContent.indexOf('403') >= 0 || window.__mode.indexOf('http') === 0"), (w, mode)
+    assert page.evaluate("""(m) => {
+      var t = document.getElementById('hb-locked').textContent;
+      if (m === 'json403') return t.indexOf('403') >= 0;
+      if (m === 'json503') return t.indexOf('503') >= 0 && t.indexOf('Migration') >= 0;
+      if (m === 'http503') return t.indexOf('503') >= 0;
+      return t.indexOf('Session') >= 0;
+    }""", mode), (w, mode)
 
 
 def check_csp_lock(browser, w, h):
@@ -335,6 +398,178 @@ def check_listener_cleanup(browser, w, h):
     assert page.evaluate('window.__hb.S.listeners.length === 0'), w
     assert not errors, errors
     page.close()
+
+
+def install_hold(page):
+    """Retient la première requête `values` pour la libérer à la demande."""
+    page.evaluate("""() => {
+      window.__realFetch = window.fetch;
+      window.__holdValues = 1;
+      window.__heldSig = null;
+      window.__releaseOld = null;
+      window.fetch = function(url, opts) {
+        var u = String(url);
+        if (window.__holdValues > 0 && u.indexOf('action=values') >= 0) {
+          window.__holdValues--;
+          if (opts && opts.signal) { window.__heldSig = opts.signal; }
+          return new Promise(function(ok) {
+            window.__releaseOld = function() {
+              ok(new Response(JSON.stringify({state:'ok', result:{8:{id:8, value:99, display:'99', unit:'W', ts:123}}}),
+                {headers: {'Content-Type': 'application/json'}}));
+            };
+          });
+        }
+        return window.__realFetch(url, opts);
+      };
+    }""")
+
+
+def check_instance_isolation(browser, w, h):
+    # Deux vues successives : la nouvelle montée dans un #hb-root neuf doit
+    # détruire l'ancienne, et une réponse tardive de celle-ci ne doit pas
+    # réécrire le DOM verrouillé de la nouvelle.
+    page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<meta name="viewport" content="width=device-width"><div id="hb-root" data-api="/api.php"></div>')
+    page.evaluate(FETCH_STUB)
+    page.evaluate("(src) => { window.__hbSrc = src; }", BOOT_SRC)
+    install_hold(page)
+    page.add_script_tag(content=BOOT_SRC)
+    page.wait_for_selector('.hb-tile', timeout=3000)
+    page.wait_for_function('typeof window.__releaseOld === "function"', timeout=2000)
+    assert page.evaluate('window.__hbInstances.length === 1 && window.__hbInstances[0].S.polling'), (w, 'A polling')
+    # Remplacement de racine + exécution du script dans la même tâche : la
+    # vue B doit détruire A dès son démarrage, avant l'observation du retrait.
+    page.evaluate("""() => {
+      var old = document.getElementById('hb-root');
+      var fresh = document.createElement('div');
+      fresh.id = 'hb-root';
+      fresh.setAttribute('data-api', '/api.php');
+      old.parentNode.replaceChild(fresh, old);
+      var s = document.createElement('script');
+      s.textContent = window.__hbSrc;
+      document.body.appendChild(s);
+    }""")
+    assert page.evaluate('window.__hbInstances.length === 2'), (w, 'B not mounted')
+    assert page.evaluate('window.__hbInstances[0].S.dead === true'), (w, 'A not destroyed at B boot')
+    assert page.evaluate('window.__hbInstances[0].S.timer === null && window.__hbInstances[0].S.polling === false'), (w, 'A timers')
+    assert page.evaluate('window.__hbInstances[0].S.listeners.length === 0'), (w, 'A listeners')
+    assert page.evaluate('window.__hbInstances[1].root() === document.getElementById("hb-root")'), (w, 'B root identity')
+    page.wait_for_function("window.__hbInstances[1].S.rooms.length === 1 && document.querySelectorAll('.hb-tile').length > 0", timeout=3000)
+    page.wait_for_function('!window.__hbInstances[1].S.polling', timeout=3000)
+    # Verrouillage de la nouvelle vue puis arrivée de la mesure de l'ancienne.
+    page.evaluate("window.__hbInstances[1].lockSession('Session expirée')")
+    page.wait_for_selector('#hb-locked', timeout=2000)
+    assert page.evaluate('window.__hbInstances[1].S.locked'), (w, 'B not locked')
+    assert page.evaluate('window.__heldSig && window.__heldSig.aborted === true'), (w, 'A signal not aborted')
+    page.evaluate('window.__releaseOld()')
+    page.wait_for_timeout(120)
+    assert page.evaluate('!document.body.textContent.includes("99 W")'), (w, 'late value leaked')
+    assert page.evaluate('document.querySelector("#hb-summary").textContent === ""'), (w, 'summary rewritten')
+    assert page.evaluate("document.querySelector('#hb-sections').textContent.trim() === ''"), (w, 'sections rewritten')
+    assert page.evaluate('Object.keys(window.__hbInstances[1].S.values).length === 0'), (w, 'B values')
+    assert page.evaluate('window.__hbInstances[1].S.locked === true'), (w, 'B unlocked by late response')
+    assert page.evaluate('document.querySelector("#hb-locked") !== null'), (w, 'B overlay removed')
+    assert page.evaluate('document.getElementById("hb-root").hasAttribute("inert")'), (w, 'B root not inert')
+    assert page.evaluate('!window.__hbInstances[0].S.values["8"] || window.__hbInstances[0].S.values["8"].value === 2'), (w, 'A values mutated')
+    assert not errors, errors
+    page.close()
+
+    # Racine remplacée sans nouvelle vue : l'observateur doit vérifier
+    # l'identité du nœud, pas seulement la présence de #hb-root.
+    page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content('<meta name="viewport" content="width=device-width"><div id="hb-root" data-api="/api.php"></div>')
+    page.evaluate(FETCH_STUB)
+    install_hold(page)
+    page.add_script_tag(content=BOOT_SRC)
+    page.wait_for_selector('.hb-tile', timeout=3000)
+    page.wait_for_function('typeof window.__releaseOld === "function"', timeout=2000)
+    page.evaluate("""() => {
+      var old = document.getElementById('hb-root');
+      var fresh = document.createElement('div');
+      fresh.id = 'hb-root';
+      old.parentNode.replaceChild(fresh, old);
+    }""")
+    page.wait_for_function('window.__hbInstances[0].S.dead === true', timeout=2000)
+    assert page.evaluate('window.__hbInstances[0].S.timer === null && window.__hbInstances[0].S.polling === false'), (w, 'old timer')
+    assert page.evaluate('window.__hbInstances[0].S.listeners.length === 0'), (w, 'old listeners')
+    assert page.evaluate('window.__homeboardInstance === null'), (w, 'old instance registered')
+    assert page.evaluate("!document.getElementById('hb-locked') && !document.querySelector('.hb-sleep')"), (w, 'old overlays')
+    assert page.evaluate("!document.body.classList.contains('hb-wall') && !document.body.classList.contains('hb-asleep')"), (w, 'old body classes')
+    page.evaluate('window.__releaseOld()')
+    page.wait_for_timeout(120)
+    assert page.evaluate('!document.body.textContent.includes("99")'), (w, 'late value leaked into new root')
+    assert page.evaluate('document.getElementById("hb-root").innerHTML === ""'), (w, 'new root written')
+    assert not errors, errors
+    page.close()
+
+
+WAKE_JS = r'''() => {
+  window.__wakeReq = 0;
+  window.__wakeReleased = 0;
+  window.__wakeResolve = null;
+  window.__wakeLocks = [];
+  Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: {
+    request: function () {
+      window.__wakeReq++;
+      return new Promise(function (ok) {
+        window.__wakeResolve = function () {
+          var l = {
+            released: false,
+            addEventListener: function () {},
+            release: function () {
+              if (!l.released) { l.released = true; window.__wakeReleased++; }
+              return Promise.resolve();
+            }
+          };
+          window.__wakeLocks.push(l);
+          ok(l);
+        };
+      });
+    }
+  }});
+}'''
+
+
+def check_awake_lock(browser, w, h):
+    # P3 — le verrouillage d'écran libère le maintien d'écran, déjà accordé
+    # ou encore en cours d'obtention.
+    for pending_case in (False, True):
+        page = browser.new_page(viewport={'width': w, 'height': h}, has_touch=True, offline=True)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.set_content('<meta name="viewport" content="width=device-width"><div id="hb-root" data-api="/api.php"></div>')
+        page.evaluate(FETCH_STUB)
+        page.evaluate(WAKE_JS)
+        page.add_script_tag(content=BOOT_SRC)
+        page.wait_for_selector('.hb-tile', timeout=3000)
+        page.wait_for_function('!window.__hb.S.polling', timeout=3000)
+        page.evaluate("window.__hb.S.home.wallMode = 0; window.__hb.PREFS.screen = 1")
+        assert page.evaluate('window.__hb.awakeNeeded() === true'), (w, pending_case)
+        page.evaluate('window.__hb.syncAwake()')
+        assert page.evaluate('window.__wakeReq === 1 && window.__hb.wake.pending === true'), (w, pending_case)
+        if pending_case:
+            page.evaluate("window.__hb.lockSession('Écran verrouillé')")
+            assert page.evaluate('window.__hb.S.locked === true'), (w, pending_case)
+            assert page.evaluate('window.__hb.awakeNeeded() === false'), (w, 'locked awakeNeeded')
+            assert page.evaluate('window.__hb.wake.lock === null'), (w, pending_case)
+            page.evaluate('window.__wakeResolve()')
+            page.wait_for_function('window.__hb.wake.pending === false && window.__wakeReleased === 1', timeout=2000)
+            assert page.evaluate('window.__hb.wake.lock === null && window.__wakeLocks.length === 1 && window.__wakeLocks[0].released'), (w, pending_case)
+        else:
+            page.evaluate('window.__wakeResolve()')
+            page.wait_for_function('!!window.__hb.wake.lock', timeout=2000)
+            assert page.evaluate('window.__hb.awakeNeeded() === true'), (w, pending_case)
+            page.evaluate("window.__hb.lockSession('Écran verrouillé')")
+            assert page.evaluate('window.__hb.S.locked === true && window.__hb.awakeNeeded() === false'), (w, 'locked awakeNeeded')
+            assert page.evaluate('window.__hb.wake.lock === null && window.__wakeReleased === 1'), (w, 'wake not released')
+            page.evaluate('window.__hb.syncAwake()')
+            assert page.evaluate('window.__wakeReq === 1'), (w, 'wake requested after lock')
+        assert not errors, errors
+        page.close()
 
 
 with sync_playwright() as pw:
@@ -598,8 +833,9 @@ with sync_playwright() as pw:
         assert not errors, errors
         page.close()
 
-        # P1.1 — droits retirés au polling : verrouillage et purge du DOM.
-        for mode in ('json403', 'http401', 'http403'):
+        # P1.1 — droits retirés ou migration refusée au polling : verrouillage,
+        # purge du DOM et des modèles (le 503 de migration a le même effet).
+        for mode in ('json403', 'json503', 'http401', 'http403', 'http503'):
             p, errs = make_boot_page(browser, w, h)
             check_lock_page(p, mode, w)
             assert not errs, errs
@@ -610,6 +846,12 @@ with sync_playwright() as pw:
 
         # P2.6 — écouteurs globaux et d'annulation libérés.
         check_listener_cleanup(browser, w, h)
+
+        # P1.2 — instance unique : la vue remplacée ne réécrit plus le DOM.
+        check_instance_isolation(browser, w, h)
+
+        # P3 — verrouillage d'écran : libération du maintien d'écran.
+        check_awake_lock(browser, w, h)
 
         print(w, h, 'OK')
     browser.close()

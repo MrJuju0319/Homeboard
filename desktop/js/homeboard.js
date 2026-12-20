@@ -8,6 +8,11 @@
 	var API = null;
 	var CFG_URL = '';
 	var EXIT_URL = '';
+	/* Comme l'administration, une nouvelle exécution du script doit pouvoir
+	   détruire celle qui l'a précédée : sans cela deux vues attachées au même
+	   document continuaient d'écrire dans le DOM (résumé, tuiles) après le
+	   remplacement de #hb-root. */
+	var INSTANCE_KEY = '__homeboardInstance';
 
 	/* ------------------------------------------------------------------ */
 	/*  Icônes (viewBox 24x24, trait unique => alignement constant)        */
@@ -80,7 +85,12 @@
 		locked: false,
 		abort: null,
 		wakeTimer: null,
-		listeners: []
+		listeners: [],
+		/* Racine montée par cette instance, voile de verrou qu'elle a créé et
+		   observateur de retrait : chacun reste local à l'instance. */
+		root: null,
+		lockEl: null,
+		guard: null
 	};
 
 	/* Préférences d'affichage : conservées dans le navigateur, donc propres à
@@ -161,8 +171,10 @@
 		};
 		return fetch(url, opts)
 			.then(function (r) {
-				if (r.status === 401 || r.status === 403) {
-					var e1 = new Error('Session expirée ou droits insuffisants — recharge la page');
+				if (r.status === 401 || r.status === 403 || r.status === 503) {
+					var e1 = new Error(r.status === 503
+						? 'Service indisponible (503) — migration en cours, réessaie plus tard'
+						: 'Session expirée ou droits insuffisants — recharge la page');
 					e1.session = true;
 					lockSession(e1.message);
 					throw e1;
@@ -184,13 +196,20 @@
 				/* Réponse arrivée après le verrouillage (session expirée ou
 				   droits retirés pendant la requête) : elle ne doit jamais
 				   réinjecter de mesure dans les modèles. */
-				if (S.locked || S.dead) {
+				if (S.locked || S.dead || !alive()) {
+					/* Réponse tardive d'une instance remplacée : elle est
+					   rejetée avant de toucher au moindre modèle ou au DOM. */
 					throw new Error(S.locked ? 'Session verrouillée' : 'Application fermée');
 				}
 				if (!j || j.state !== 'ok') {
 					var jm = (j && j.result) ? String(j.result) : 'Erreur API';
 					var je = new Error(jm);
-					if (/^(401|403)/.test(jm)) {
+					/* 401/403 mais aussi 503 : un refus de migration est un
+					   refus métier, pas une panne passagère. Il suspend
+					   l'interface et purge les mesures comme les droits
+					   retirés, sinon l'écran continue d'afficher des
+					   rattachements partiels derrière une interface active. */
+					if (/^(401|403|503)/.test(jm)) {
 						je.session = true;
 						lockSession(jm);
 					}
@@ -206,11 +225,26 @@
 			});
 	}
 
+	/* Instance encore à l'écran : non détruite, non verrouillée et toujours
+	   propriétaire de la racine #hb-root. Une racine différemment identifiée
+	   (même identifiant, nouveau nœud) invalide l'instance et la détruit. */
+	function alive() {
+		if (S.dead || S.locked) { return false; }
+		if (S.root && document.getElementById('hb-root') !== S.root) {
+			destroy();
+			return false;
+		}
+		return true;
+	}
+
 	/* Session expirée ou droits retirés : plus de polling, plus de valeurs à
 	   l'écran (tablette partagée), un voile qui invite à se reconnecter. */
 	function lockSession(msg) {
 		if (S.locked) { return; }
 		S.locked = true;
+		/* Le maintien d'écran n'a plus lieu d'être : on relâche le verrou
+		   d'écran déjà accordé (mode mural ou préférence « Écran allumé »). */
+		syncAwake();
 		clearInterval(S.timer);
 		S.timer = null;
 		clearInterval(S.clockTimer);
@@ -266,6 +300,7 @@
 		if (document.getElementById('hb-locked')) { return; }
 		var ov = document.createElement('div');
 		ov.id = 'hb-locked';
+		S.lockEl = ov;
 		ov.className = 'hb-locked';
 		ov.setAttribute('role', 'alert');
 		ov.innerHTML = '<div class="hb-locked__box">' + esc(msg || 'Session expirée — reconnecte-toi à Jeedom') +
@@ -470,7 +505,7 @@
 	   de l'utilisateur, d'où l'appel depuis le premier appui. Sur une tablette
 	   murale, c'est la différence entre un tableau vivant et un écran noir. */
 	function awakeNeeded() {
-		if (document.hidden || S.dead) { return false; }
+		if (document.hidden || S.dead || S.locked) { return false; }
 		return !!Number(PREFS.screen) || !!(S.home && Number(S.home.wallMode));
 	}
 
@@ -2377,6 +2412,7 @@
 	function bind() {
 		root = document.getElementById('hb-root');
 		if (!root) { return false; }
+		S.root = root;
 		API = root.getAttribute('data-api');
 		/* Tableau de bord : le slug vient du shell (paramètre ?b=). Il est
 		   ajouté à chaque appel, donc lecture et écriture visent le même
@@ -2711,7 +2747,17 @@
 	}
 
 	function boot() {
+		/* Une nouvelle exécution du script (navigation Jeedom sans rechargement)
+		   doit d'abord faire taire l'instance précédente : ses minuteries,
+		   ses écouteurs et ses réponses en vol ne doivent pas survivre au
+		   remplacement de la vue. */
+		if (!document.getElementById('hb-root')) { return; }
+		var previous = window[INSTANCE_KEY];
+		if (previous && previous !== instanceApi && typeof previous.destroy === 'function') {
+			try { previous.destroy(); } catch (e) {}
+		}
 		if (!bind()) { return; }
+		window[INSTANCE_KEY] = instanceApi;
 
 		/* Coquille servie sans session Jeedom : on explique au lieu de renvoyer
 		   vers le dashboard. Le tableau s'affichera dès qu'une session existe
@@ -2804,15 +2850,16 @@
 		});
 
 		/* Surveillance légère : si la vue est retirée du document par Jeedom,
-		   on libère tout (une seule fois). */
+		   on libère tout (une seule fois). L'identité de la racine compte :
+		   un nouveau #hb-root portant le même identifiant ne doit pas faire
+		   croire que l'ancienne vue est toujours la bonne. */
 		if (window.MutationObserver && document.body) {
-			var hbGuard = new MutationObserver(function () {
-				if (!document.getElementById('hb-root')) {
-					hbGuard.disconnect();
+			S.guard = new MutationObserver(function () {
+				if (document.getElementById('hb-root') !== root || !document.documentElement.contains(root)) {
 					destroy();
 				}
 			});
-			hbGuard.observe(document.body, { childList: true, subtree: true });
+			S.guard.observe(document.body, { childList: true, subtree: true });
 		}
 		listen(window, 'pagehide', function (e) {
 			/* Restauration depuis le cache de navigation (bfcache) : on met en
@@ -2859,9 +2906,12 @@
 	function destroy() {
 		if (S.dead) { return; }
 		S.dead = true;
+		S.polling = false;
 		S.detailCharts = {};
 		clearInterval(S.timer);
+		S.timer = null;
 		clearInterval(S.clockTimer);
+		S.clockTimer = null;
 		clearInterval(wall.clockTimer);
 		clearInterval(wall.driftTimer);
 		clearTimeout(wall.timer);
@@ -2872,10 +2922,16 @@
 		document.body.classList.remove('hb-asleep', 'hb-noscroll', 'hb-wall', 'hb-wall-oled',
 			'hb-live', 'hb-live-full', 'hb-d-regular', 'hb-d-compact', 'hb-d-large', 'hb-no-widgets', 'hb-no-sections');
 		if (S.sheet) { closeSheet(); }
-		['hb-search', 'hb-prefs', 'hb-sleep', 'hb-locked'].forEach(function (id) {
+		/* N'enlève que le voile créé par cette instance : un voile posé par
+		   la vue qui a remplacé celle-ci ne lui appartient pas. */
+		if (S.lockEl && S.lockEl.parentNode) { S.lockEl.parentNode.removeChild(S.lockEl); }
+		S.lockEl = null;
+		['hb-search', 'hb-prefs', 'hb-sleep'].forEach(function (id) {
 			var el = document.getElementById(id);
 			if (el && el.parentNode) { el.parentNode.removeChild(el); }
 		});
+		if (S.guard) { try { S.guard.disconnect(); } catch (e) {} S.guard = null; }
+		if (window[INSTANCE_KEY] === instanceApi) { window[INSTANCE_KEY] = null; }
 		wall.bound = false;
 		wall.asleep = false;
 		wall.el = null;
@@ -2886,6 +2942,10 @@
 		S.tiles = {};
 		S.rooms = [];
 	}
+
+	/* API d'instance publiée sur window pour que l'exécution suivante du
+	   script détruise celle-ci avant de monter sa propre vue. */
+	var instanceApi = { destroy: destroy };
 
 	/* Point d'observation pour le diagnostic, actif seulement avec #debug dans
 	   l'adresse : permet de lire l'état interne depuis la console du navigateur
