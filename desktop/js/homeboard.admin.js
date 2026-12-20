@@ -6,6 +6,30 @@
 	'use strict';
 
 	var CFG = JSON.parse(document.getElementById('hb-admin-cfg').textContent);
+	/* Les délégations vivent sur la racine administrative, pas sur document :
+	   une nouvelle instance ne doit pas laisser les écouteurs de la
+	   précédente réagir aux mêmes clics avec un autre tableau. */
+	var ADMIN_ROOT = document.querySelector('.hb-admin');
+	var INSTANCE_KEY = '__homeboardAdminInstance';
+	var alive = true;
+	var disposers = [];
+
+	function listen(target, type, fn, opts) {
+		if (!target) { return; }
+		target.addEventListener(type, fn, opts);
+		disposers.push(function () {
+			if (target.removeEventListener) { target.removeEventListener(type, fn, opts); }
+		});
+	}
+
+	function onRoot(type, fn) { listen(ADMIN_ROOT, type, fn); }
+
+	/* Toute nouvelle exécution détruit celle qui précède avant d'attacher
+	   quoi que ce soit à son tour. */
+	var previousInstance = window[INSTANCE_KEY];
+	if (previousInstance && typeof previousInstance.destroy === 'function') {
+		previousInstance.destroy();
+	}
 
 	var API = 'plugins/homeboard/core/ajax/homeboard.ajax.php';
 	var ICONS = CFG.icons;
@@ -29,6 +53,9 @@
 	}
 
 	function call(action, data) {
+		if (!alive) {
+			return Promise.reject(new Error('{{Administration réinitialisée}}'));
+		}
 		if (!HB.eqId) {
 			return Promise.reject(new Error('{{Enregistre d\'abord le tableau de bord}}'));
 		}
@@ -54,6 +81,10 @@
 		});
 		jeedomUtils.showAlert({ message: txt, level: 'danger' });
 	}
+
+	/* Les requêtes d'une instance détruite peuvent encore se terminer :
+	   elles ne doivent ni alerter ni modifier le tableau courant. */
+	function koAlive(e) { if (alive) { ko(e); } }
 
 	function iconOptions(sel) {
 		/* Valeur vide = icône automatique (déduite du type) : sans cette
@@ -143,7 +174,7 @@
 		tb.innerHTML = html || '<tr><td colspan="4" class="text-center text-muted">{{Aucun scénario}}</td></tr>';
 	}
 
-	document.addEventListener('click', function (e) {
+	onRoot('click', function (e) {
 		var b = e.target.closest ? e.target.closest('.hb-scene-add') : null;
 		if (!b) { return; }
 		var tr = b.closest('tr[data-scenario]');
@@ -159,9 +190,10 @@
 			isFavorite: 0,
 			pos: HB.tiles.length
 		}).then(function () {
+			if (!alive) { return; }
 			ok('{{Scène ajoutée au tableau}}');
 			return loadTiles();
-		}).catch(ko);
+		}).catch(koAlive);
 	});
 
 	/* ---------------- Mode mur (widgets) ---------------- */
@@ -215,11 +247,13 @@
 	var wallTimer = null;
 
 	if (wallSearch) {
-		wallSearch.addEventListener('input', function () {
+		listen(wallSearch, 'input', function () {
 			clearTimeout(wallTimer);
 			var q = wallSearch.value.trim();
 			wallTimer = setTimeout(function () {
+				if (!alive) { return; }
 				call('searchCmd', { q: q, limit: 20 }).then(function (rows) {
+					if (!alive) { return; }
 					var infos = (rows || []).filter(function (r) { return r.type === 'info'; });
 					if (!infos.length) {
 						wallResults.innerHTML = '<div class="hb-search-item text-muted">{{Aucun résultat}}</div>';
@@ -235,11 +269,11 @@
 					});
 					wallResults.innerHTML = html;
 					wallResults.style.display = '';
-				}).catch(ko);
+				}).catch(koAlive);
 			}, 260);
 		});
 
-		wallResults.addEventListener('click', function (e) {
+		listen(wallResults, 'click', function (e) {
 			var item = e.target.closest('.hb-search-item[data-id]');
 			if (!item) { return; }
 			if (WALL.widgets.length >= 4) {
@@ -257,7 +291,7 @@
 		});
 	}
 
-	document.addEventListener('click', function (e) {
+	onRoot('click', function (e) {
 		var del = e.target.closest ? e.target.closest('.hb-wall-del') : null;
 		if (!del) { return; }
 		var tr = del.closest('tr[data-i]');
@@ -266,7 +300,7 @@
 		renderWallWidgets();
 	});
 
-	document.addEventListener('input', function (e) {
+	onRoot('input', function (e) {
 		if (!e.target.classList || !e.target.classList.contains('hb-wall-label')) { return; }
 		var tr = e.target.closest('tr[data-i]');
 		if (!tr) { return; }
@@ -284,12 +318,14 @@
 	var pickedEl = document.getElementById('hb-cmd-picked');
 
 	if (searchInput) {
-		searchInput.addEventListener('input', function () {
+		listen(searchInput, 'input', function () {
 			clearTimeout(HB.timer);
 			var q = searchInput.value.trim();
 			if (q.length < 2) { resultsEl.style.display = 'none'; return; }
 			HB.timer = setTimeout(function () {
+				if (!alive) { return; }
 				call('searchCmd', { q: q, limit: 40 }).then(function (rows) {
+					if (!alive) { return; }
 					if (!rows || !rows.length) {
 						resultsEl.innerHTML = '<div class="hb-search-item text-muted">{{Aucun résultat}}</div>';
 						resultsEl.style.display = '';
@@ -304,11 +340,11 @@
 					});
 					resultsEl.innerHTML = html;
 					resultsEl.style.display = '';
-				}).catch(ko);
+				}).catch(koAlive);
 			}, 220);
 		});
 
-		resultsEl.addEventListener('click', function (e) {
+		listen(resultsEl, 'click', function (e) {
 			var item = e.target.closest('.hb-search-item[data-id]');
 			if (!item) { return; }
 			HB.picked = {
@@ -333,7 +369,7 @@
 			resultsEl.style.display = 'none';
 		});
 
-		pickedEl.addEventListener('click', function (e) {
+		listen(pickedEl, 'click', function (e) {
 			if (!e.target.closest('.hb-unpick')) { return; }
 			HB.picked = null;
 			pickedEl.style.display = 'none';
@@ -345,7 +381,7 @@
 
 	var addTileBtn = document.getElementById('hb-add-tile');
 	if (addTileBtn) {
-		addTileBtn.addEventListener('click', function () {
+		listen(addTileBtn, 'click', function () {
 			if (!HB.picked) {
 				jeedomUtils.showAlert({ message: '{{Choisis d\'abord une commande Jeedom}}', level: 'danger' });
 				return;
@@ -361,18 +397,19 @@
 				isFavorite: 0,
 				pos: HB.tiles.length
 			}).then(function () {
+				if (!alive) { return; }
 				HB.picked = null;
 				pickedEl.style.display = 'none';
 				pickedEl.innerHTML = '';
 				document.getElementById('hb-tile-label').value = '';
 				return loadTiles();
-			}).catch(ko);
+			}).catch(koAlive);
 		});
 	}
 
 	var saveTilesBtn = document.getElementById('hb-save-tiles');
 	if (saveTilesBtn) {
-		saveTilesBtn.addEventListener('click', function () {
+		listen(saveTilesBtn, 'click', function () {
 			/* Seuls les champs réellement modifiés sont envoyés : un second
 			   onglet ne peut plus écraser avec ses anciennes valeurs une
 			   colonne modifiée ailleurs entre-temps. */
@@ -402,6 +439,7 @@
 			});
 			if (!rows.length) { ok('{{Aucune modification à enregistrer}}'); return; }
 			call('saveTiles', { rows: JSON.stringify(rows) }).then(function (res) {
+				if (!alive) { return; }
 				if (res.rejected) {
 					jeedomUtils.showAlert({
 						message: res.updated + ' {{tuile(s) enregistrée(s),}} ' + res.rejected + ' {{refusée(s)}}' +
@@ -412,24 +450,26 @@
 					ok(res.updated + ' {{tuile(s) enregistrée(s)}}');
 				}
 				return loadTiles();
-			}).catch(ko);
+			}).catch(koAlive);
 		});
 	}
 
-	document.addEventListener('click', function (e) {
+	onRoot('click', function (e) {
 		var del = e.target.closest ? e.target.closest('.hb-del-tile') : null;
 		if (!del) { return; }
 		var tr = del.closest('tr[data-id]');
 		if (!tr) { return; }
 		call('deleteTile', { id: tr.getAttribute('data-id') }).then(function () {
+			if (!alive) { return; }
 			return loadTiles();
-		}).catch(ko);
+		}).catch(koAlive);
 	});
 
 	/* ---------------- Import automatique ---------------- */
 
 	var SCAN = [];
 	var scanGen = 0;
+	var importGen = 0;
 
 	function updateScanCount() {
 		var n = 0;
@@ -464,11 +504,15 @@
 
 	var scanBtn = document.getElementById('hb-scan');
 	if (scanBtn) {
-		scanBtn.addEventListener('click', function () {
+		listen(scanBtn, 'click', function () {
+			if (!alive) { return; }
 			scanBtn.disabled = true;
 			scanGen++;
+			/* Un nouveau scan remplace le modèle : un import encore en
+			   vol ne doit plus pouvoir l'effacer à son retour. */
+			importGen++;
 			var gen = scanGen, board = HB.eqId;
-			function current() { return gen === scanGen && board === HB.eqId; }
+			function current() { return alive && gen === scanGen && board === HB.eqId; }
 			call('scan').then(function (rows) {
 				/* Réponse d'un scan précédent (changement de tableau, second
 				   clic) : ignorée au lieu d'écraser SCAN. */
@@ -493,9 +537,9 @@
 		});
 	}
 	var filterRoom = document.getElementById('hb-filter-room');
-	if (filterRoom) { filterRoom.addEventListener('change', renderScan); }
+	if (filterRoom) { listen(filterRoom, 'change', renderScan); }
 	var hideImported = document.getElementById('hb-hide-imported');
-	if (hideImported) { hideImported.addEventListener('change', renderScan); }
+	if (hideImported) { listen(hideImported, 'change', renderScan); }
 
 	function syncScanRow(tr) {
 		var i = Number(tr.getAttribute('data-i'));
@@ -509,14 +553,14 @@
 		if (kd) { row.kind = kd.value; }
 	}
 
-	document.addEventListener('input', function (e) {
+	onRoot('input', function (e) {
 		if (e.target.classList && e.target.classList.contains('hb-scan-label')) {
 			var tr = e.target.closest('tr[data-i]');
 			if (tr) { syncScanRow(tr); }
 		}
 	});
 
-	document.addEventListener('change', function (e) {
+	onRoot('change', function (e) {
 		if (e.target.id === 'hb-scan-all') {
 			/* Seules les lignes visibles (filtre de pièce courant) changent :
 			   la case générale ne cochait plus des lignes masquées que
@@ -540,7 +584,8 @@
 
 	var importBtn = document.getElementById('hb-do-import');
 	if (importBtn) {
-		importBtn.addEventListener('click', function () {
+		listen(importBtn, 'click', function () {
+			if (!alive) { return; }
 			/* Tout ce qui est coché dans le modèle est importé, même si le
 			   filtre de pièce masque certaines lignes. */
 			var rows = [];
@@ -558,12 +603,19 @@
 				});
 			});
 			if (!rows.length) { ko({ message: '{{Aucune tuile sélectionnée}}' }); return; }
+			var board = HB.eqId, gen = ++importGen;
+			function current() { return alive && gen === importGen && board === HB.eqId; }
 			call('import', { rows: JSON.stringify(rows) }).then(function (res) {
+				/* L'import a pu se terminer après un changement de tableau ou
+				   un nouveau scan : ne pas effacer le modèle courant. */
+				if (!current()) { return; }
 				ok(res.created + ' {{tuile(s) importée(s)}}' + (res.skipped ? ', ' + res.skipped + ' {{déjà présente(s)}}' : ''));
 				document.getElementById('hb-scan-wrap').style.display = 'none';
 				SCAN = [];
 				return loadTiles();
-			}).catch(ko);
+			}).catch(function (e) {
+				if (current()) { ko(e); }
+			});
 		});
 	}
 
@@ -595,10 +647,11 @@
 	var loadSeq = 0;
 
 	function loadTiles() {
+		if (!alive) { return Promise.resolve(); }
 		var seq = ++loadSeq;
 		return call('adminData').then(function (d) {
 			/* Réponse d'un tableau précédent (changement rapide) : ignorée. */
-			if (seq !== loadSeq) { return; }
+			if (!alive || seq !== loadSeq) { return; }
 			HB.tiles = d.tiles || [];
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
@@ -608,12 +661,12 @@
 			if (hadRooms !== HB.rooms.length) { refreshRoomSelects(); }
 			renderTiles();
 			return call('scenarios').then(function (list) {
-				if (seq !== loadSeq) { return; }
+				if (!alive || seq !== loadSeq) { return; }
 				HB.scenes = list || [];
 				renderScenes();
-			}).catch(function () { if (seq === loadSeq) { renderScenes(); } });
+			}).catch(function () { if (alive && seq === loadSeq) { renderScenes(); } });
 		}).catch(function (e) {
-			if (seq !== loadSeq) { return; }
+			if (!alive || seq !== loadSeq) { return; }
 			var tb = document.querySelector('#hb-tiles tbody');
 			if (tb) { tb.innerHTML = '<tr><td colspan="10" class="text-center text-danger">' + esc(e.message) + '</td></tr>'; }
 		});
@@ -635,8 +688,10 @@
 	}
 
 	function applyEqId(id, wallRaw) {
+		if (!alive) { return; }
 		++loadSeq;
 		++scanGen;
+		++importGen;
 		if (scanBtn) { scanBtn.disabled = false; }
 		HB.eqId = Number(id) || 0;
 		/* Contexte neuf : ni sélection de commande, ni scan du tableau précédent. */
@@ -656,13 +711,34 @@
 		}
 	}
 
+	/* Destruction complète d'une instance : écouteurs retirés, requêtes et
+	   minuteries invalidées, rappel du core neutralisé. */
+	function destroyInstance() {
+		if (!alive) { return; }
+		alive = false;
+		++loadSeq;
+		++scanGen;
+		++importGen;
+		clearTimeout(wallTimer);
+		clearTimeout(HB.timer);
+		disposers.splice(0).forEach(function (off) { off(); });
+		if (window.printEqLogic === printEqLogic) {
+			try { delete window.printEqLogic; } catch (e) { window.printEqLogic = null; }
+		}
+		if (window[INSTANCE_KEY] === instanceApi) { window[INSTANCE_KEY] = null; }
+	}
+
 	/* Le core remplit le formulaire de l'équipement puis appelle printEqLogic
 	   (template plugin.js) : on s'appuie sur ce rappel au lieu d'un délai fixe. */
-	window.printEqLogic = function (data) {
+	function printEqLogic(data) {
+		if (!alive) { return; }
 		var id = Number(data && data.id) || 0;
 		var json = document.getElementById('hb-wall-widgets-json');
 		applyEqId(id, json ? json.value : '[]');
-	};
+	}
+	window.printEqLogic = printEqLogic;
+	var instanceApi = { destroy: destroyInstance };
+	window[INSTANCE_KEY] = instanceApi;
 
 	/* Un seul tableau : le bouton de suppression standard est neutralisé, sinon
 	   le dernier partirait et l'application n'aurait plus rien à afficher. Le
@@ -676,7 +752,7 @@
 			btRemove.setAttribute('title', '{{Le dernier tableau de bord ne peut pas être supprimé}}');
 			/* Le clic est intercepté avant le gestionnaire du core : on explique
 			   au lieu de laisser un bouton qui ne fait rien. */
-			btRemove.addEventListener('click', function (e) {
+			listen(btRemove, 'click', function (e) {
 				e.preventDefault();
 				e.stopPropagation();
 				jeedomUtils.showAlert({
