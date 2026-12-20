@@ -9,11 +9,20 @@ with tempfile.TemporaryDirectory() as tmp:
     core = base / 'core/php/core.inc.php'
     core.parent.mkdir(parents=True)
     core.write_text("""<?php
-class config { static function byKey($k,$p,$default) { return $default; } }
+class config {
+    static $migrated = 1;
+    static function byKey($k,$p,$default) { return $k === 'migratedEqLogic' ? self::$migrated : $default; }
+}
+class log { static function add($p,$l,$m) {} }
 class DB {
     const FETCH_TYPE_ALL=1;
+    const FETCH_TYPE_ROW=3;
     static $rooms=0;
+    static $legacy=0;
     static function Prepare($sql,$args,$mode) {
+        if (strpos($sql,'FROM information_schema.tables') !== false) {
+            return ['n' => self::$legacy];
+        }
         if (strpos($sql,'FROM homeboard_room WHERE isVisible = 1') !== false) {
             self::$rooms++;
             return [['id'=>1,'name'=>'Salon','icon'=>'home']];
@@ -85,4 +94,32 @@ try { homeboard::getLayout(); exit(9); } catch (homeboardException $e) {
     if (strpos($e->getMessage(), '403 ') !== 0) exit(10);
     echo 'Disparu 403 OK; ';
 }
+
+/* P2.2 — lien initial périmé : toujours repli sur le tableau par défaut.
+   Référence connue qui disparaît pendant la session : refus, pas de repli. */
+eqLogic::$missing=false;
+$_SESSION=array();
+homeboard::useBoard('lien-inconnu');
+try { homeboard::getLayout(); } catch (Throwable $e) { exit(11); }
+if (homeboard::boardId() !== 1) exit(12);
+$_SESSION=array();
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0],
+    ['id'=>2,'name'=>'Autre','slug'=>'autre','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboard::useBoard('test');
+homeboard::getLayout();
+homeboardState::$boardsCache=[['id'=>2,'name'=>'Autre','slug'=>'autre','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+$blocked=false;
+try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '403 ') === 0; }
+if (!$blocked) exit(13);
+echo 'Lien périmé OK; disparition en session refusée; ';
+
+/* P2.1 — migration bloquée (table héritée encore là, marqueur non posé) :
+   les tableaux partiellement migrés ne sont plus consultables. */
+homeboardState::$boardsCache=[['id'=>1,'name'=>'Test','slug'=>'test','isEnable'=>1,'wallMode'=>0,'wallDelay'=>2,'wallOled'=>0]];
+homeboard::useBoard('test');
+DB::$legacy=1; config::$migrated=0;
+$blocked=false;
+try { homeboard::getLayout(); } catch (homeboardException $e) { $blocked = strpos($e->getMessage(), '503 ') === 0; }
+if (!$blocked) exit(14);
+echo 'Migration en attente suspendue; ';
 """], cwd=base, check=True)

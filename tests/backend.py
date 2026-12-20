@@ -124,6 +124,41 @@ $f1 = new cmd(43, 'Off', '', 'action', $eq5);
 $eq5->cmds = array($pilot5, $s1, $s2, $f1);
 $caps5 = homeboard::caps($pilot5, 'switch');
 if ($caps5['on'] !== null || $caps5['off'] !== 43) { fwrite(STDERR, "switch ambigu mal résolu\n"); exit(6); }
+
+/* Bascule isolée du deuxième canal : elle ne doit pas remplacer un allumage
+   ambigu (le frontend utilise toggle quand on manque). */
+$eq7 = new fakeEq(array());
+$pilot7 = new cmd(60, 'Canal 1', 'LIGHT_STATE', 'info', $eq7);
+$on7a = new cmd(61, 'Canal 1 On', 'LIGHT_ON', 'action', $eq7);
+$on7b = new cmd(62, 'Canal 2 On', 'LIGHT_ON', 'action', $eq7);
+$tg7 = new cmd(63, 'Canal 2 Toggle', 'LIGHT_TOGGLE', 'action', $eq7);
+$eq7->cmds = array($pilot7, $tg7, $on7a, $on7b);
+$caps7 = homeboard::caps($pilot7, 'light');
+if ($caps7['on'] !== null || $caps7['toggle'] !== null) {
+    fwrite(STDERR, "bascule isolée acceptée malgré allumage ambigu: " . json_encode($caps7) . "\n"); exit(9);
+}
+
+/* Allumage unique du canal 1 et bascule unique du canal 2 : la bascule reste
+   hors canal et ne doit pas être exposée. */
+$eq8 = new fakeEq(array());
+$pilot8 = new cmd(70, 'Canal 1', 'LIGHT_STATE', 'info', $eq8);
+$on8 = new cmd(71, 'Canal 1', 'LIGHT_ON', 'action', $eq8);
+$tg8 = new cmd(72, 'Canal 2', 'LIGHT_TOGGLE', 'action', $eq8);
+$eq8->cmds = array($pilot8, $on8, $tg8);
+$caps8 = homeboard::caps($pilot8, 'light');
+if ($caps8['on'] !== 71 || $caps8['toggle'] !== null) {
+    fwrite(STDERR, "bascule d autre canal exposée: " . json_encode($caps8) . "\n"); exit(10);
+}
+
+/* Bascule seule et unique : elle reste l'allumage et la bascule du canal. */
+$eq9 = new fakeEq(array());
+$pilot9 = new cmd(80, 'Canal 1', 'LIGHT_STATE', 'info', $eq9);
+$tg9 = new cmd(81, 'Canal 1', 'LIGHT_TOGGLE', 'action', $eq9);
+$eq9->cmds = array($pilot9, $tg9);
+$caps9 = homeboard::caps($pilot9, 'light');
+if ($caps9['on'] !== 81 || $caps9['toggle'] !== 81) {
+    fwrite(STDERR, "bascule unique perdue: " . json_encode($caps9) . "\n"); exit(11);
+}
 echo "P1.3 OK\n";
 """
 
@@ -471,6 +506,39 @@ if (DB::$legacyExists) { fwrite(STDERR, "vide: table non renommée\n"); exit(4);
 if (tileEq(21) !== 200 || tileEq(22) !== 201) { fwrite(STDERR, "vide: tuiles restées sur anciens identifiants " . tileEq(21) . ',' . tileEq(22) . "\n"); exit(5); }
 if (DB::$state['migrationTilesDone'] !== '') { fwrite(STDERR, "vide: marqueur non nettoyé\n"); exit(6); }
 
+/* 2b) Marqueur vide ou absent avec tableaux déjà présents et identifiants
+   croisés (1→2, 2→3) : aucune preuve durable que les tuiles n'ont pas déjà
+   été déplacées. Le rejeu fusionnerait les deux tableaux sur 3 : refus. */
+foreach (array('', null) as $marker) {
+    resetAll();
+    eqLogic::$all = array(eqBoard(2, 'a', 'A'), eqBoard(3, 'b', 'B'));
+    DB::$legacyExists = true;
+    DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+    if ($marker !== null) { DB::$state['migrationTilesDone'] = $marker; }
+    DB::$tiles = array(21 => tile(21, 2), 22 => tile(22, 3));
+    $blocked = false;
+    try { homeboard::migrateBoardsToEqLogic(); } catch (homeboardException $e) { $blocked = true; }
+    if (!$blocked || !DB::$legacyExists || (int) config::byKey('migratedEqLogic') !== 0) {
+        fwrite(STDERR, "croisé: reprise ambiguë non bloquée (marqueur " . var_export($marker, true) . ")\n"); exit(15);
+    }
+    if (tileEq(21) !== 2 || tileEq(22) !== 3) {
+        fwrite(STDERR, "croisé: tuiles modifiées malgré le refus (" . tileEq(21) . ',' . tileEq(22) . ")\n"); exit(16);
+    }
+}
+
+/* 2c) Première migration certaine : les équipements sont créés par cette
+   exécution (identifiants neufs 2, 3 croisant les anciens 1, 2). Aucune tuile
+   n'a pu être déplacée auparavant : le déplacement simultané reste permis. */
+resetAll();
+eqLogic::$nextId = 2;
+DB::$legacyExists = true;
+DB::$legacyRows = array(1 => legacyRow(1, 'a', 'A'), 2 => legacyRow(2, 'b', 'B', 1));
+DB::$tiles = array(23 => tile(23, 1), 24 => tile(24, 2));
+homeboard::migrateBoardsToEqLogic();
+if (DB::$legacyExists || tileEq(23) !== 2 || tileEq(24) !== 3) {
+    fwrite(STDERR, "neuve croisée: migration légitime bloquée ou fausse (" . tileEq(23) . ',' . tileEq(24) . ")\n"); exit(17);
+}
+
 /* 3) Marqueur valide (reprise après déplacement) : pas de rejeu. */
 resetAll();
 eqLogic::$all = array(eqBoard(300, 'e', 'E'));
@@ -552,10 +620,103 @@ echo "P1.4 OK\n";
 """
 
 
+# ---------------------------------------------------------------------------
+# P1.3 — liste serveur des actions autorisées : même refus de la bascule
+# ambiguë que les capacités exposées à l'interface
+# ---------------------------------------------------------------------------
+ALLOWED_CORE = r"""<?php
+class config { static function byKey($k, $p = null, $d = null) { return $d; } }
+class log { static function add($_p, $_l, $_m) {} }
+class DB {
+    const FETCH_TYPE_ALL = 1;
+    const FETCH_TYPE_ROW = 3;
+    static function Prepare($sql, $args, $mode = self::FETCH_TYPE_ALL) {
+        $sql = preg_replace('/\s+/', ' ', trim($sql));
+        if (strpos($sql, 'SELECT COUNT(*) AS n FROM information_schema.tables') === 0) { return array('n' => 0); }
+        if (strpos($sql, 'SELECT * FROM homeboard_room') === 0) {
+            return array(array('id' => 1, 'name' => 'Salon', 'icon' => 'home', 'pos' => 0, 'isVisible' => 1));
+        }
+        if (strpos($sql, 'SELECT * FROM homeboard_tile WHERE eq_id = ?') === 0) {
+            return array(array('id' => 1, 'eq_id' => 1, 'room_id' => 1, 'cmd_id' => 10, 'scenario_id' => 0,
+                'label' => 'L', 'kind' => 'auto', 'icon' => '', 'size' => 'normal', 'isFavorite' => 0, 'pos' => 0));
+        }
+        throw new Exception('SQL inattendu : ' . $sql);
+    }
+}
+class eqLogic {
+    static $board = null;
+    static function byType($t) { return self::$board ? array(self::$board) : array(); }
+    static function byId($id) { return (self::$board && (int) self::$board->id === (int) $id) ? self::$board : null; }
+}
+class boardEq extends eqLogic {
+    public $id = 1, $name = 'Tableau', $conf = array('slug' => 't', 'wallMode' => 0, 'wallDelay' => 2, 'wallOled' => 0, 'wallWidgets' => '[]');
+    function getId() { return $this->id; }
+    function getName() { return $this->name; }
+    function getEqType_name() { return 'homeboard'; }
+    function getConfiguration($k = null) { return $this->conf; }
+    function getObject_id() { return 0; }
+    function getIsEnable() { return 1; }
+    function getIsVisible() { return 1; }
+    function hasRight($r) { return true; }
+}
+class cmd {
+    public $id, $name, $gt, $type, $sub, $eq;
+    static $all = array();
+    function __construct($id, $name, $gt, $type, $eq, $sub = 'binary') {
+        $this->id = $id; $this->name = $name; $this->gt = $gt; $this->type = $type; $this->eq = $eq; $this->sub = $sub;
+    }
+    static function byId($id) { return isset(self::$all[(int) $id]) ? self::$all[(int) $id] : null; }
+    function getId() { return $this->id; }
+    function getName() { return $this->name; }
+    function getGeneric_type() { return $this->gt; }
+    function getType() { return $this->type; }
+    function getSubType() { return $this->sub; }
+    function getEqLogic() { return $this->eq; }
+    function getIsHistorized() { return 0; }
+    function getUnite() { return ''; }
+    function getConfiguration($k, $d = '') { return $d; }
+}
+class fakeDevice {
+    public $cmds;
+    function __construct($cmds = array()) { $this->cmds = $cmds; }
+    function getCmd() { return $this->cmds; }
+    function hasRight($r) { return true; }
+}
+class scenario {}
+"""
+
+ALLOWED_SCRIPT = r"""<?php
+require 'plugins/homeboard/core/class/homeboard.class.php';
+
+$dev = new fakeDevice(array());
+$pilot = new cmd(10, 'Canal 1', 'LIGHT_STATE', 'info', $dev);
+$on1 = new cmd(11, 'Canal 1 On', 'LIGHT_ON', 'action', $dev);
+$on2 = new cmd(12, 'Canal 2 On', 'LIGHT_ON', 'action', $dev);
+$tg = new cmd(13, 'Canal 2 Toggle', 'LIGHT_TOGGLE', 'action', $dev);
+$off = new cmd(14, 'Canal 1 Off', 'LIGHT_OFF', 'action', $dev);
+$dev->cmds = array($pilot, $on1, $on2, $tg, $off);
+cmd::$all = array(10 => $pilot, 11 => $on1, 12 => $on2, 13 => $tg, 14 => $off);
+eqLogic::$board = new boardEq();
+homeboardState::$boardRef = '1';
+
+$allowed = homeboard::allowedActions(true);
+foreach (array(11, 12, 13) as $id) {
+    if (isset($allowed[$id])) { fwrite(STDERR, "action ambiguë autorisée côté serveur: " . $id . "\n"); exit(1); }
+}
+if (!isset($allowed[14])) { fwrite(STDERR, "action unique perdue\n"); exit(2); }
+
+$blocked = false;
+try { homeboard::exec(13, null); } catch (homeboardException $e) { $blocked = true; }
+if (!$blocked) { fwrite(STDERR, "exec de la bascule ambiguë accepté\n"); exit(3); }
+echo "P1.3 allowed OK\n";
+"""
+
+
 def main():
     print('Backend — tests isolés')
     for label, core, script in (
         ('P1.3 caps multicanaux', CAPS_CORE, CAPS_SCRIPT),
+        ('P1.3 actions autorisées', ALLOWED_CORE, ALLOWED_SCRIPT),
         ('P2.4 sauvegarde groupée', BULK_CORE, BULK_SCRIPT),
         ('P2.5 rapprochement de pièce', SCAN_CORE, SCAN_SCRIPT),
         ('P1.4 migration (doubles)', MIGRATION_CORE, MIGRATION_SCRIPT),

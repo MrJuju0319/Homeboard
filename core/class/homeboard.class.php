@@ -299,8 +299,10 @@ class homeboard extends eqLogic {
 			}
 		} elseif (count($rows)) {
 			$existing = array();
+			$preexisting = array();
 			foreach (self::boards() as $b) {
 				$existing[(string) $b['slug']] = (int) $b['id'];
+				$preexisting[(int) $b['id']] = true;
 			}
 			foreach ($rows as $row) {
 				$slug = (string) $row['slug'];
@@ -335,8 +337,23 @@ class homeboard extends eqLogic {
 				$moves[(int) $oldId] = (int) $newId;
 			}
 		}
-		if ($invalidMarker && array_intersect_key($moves, array_flip($moves))) {
-			throw new homeboardException('Migration : reprise ambiguë, déplacement annulé');
+		if (!$hasMarker && array_intersect_key($moves, array_flip($moves))) {
+			/* Un ancien identifiant est aussi une destination (1→2, 2→3) :
+			   sans marqueur durable, impossible de savoir si les tuiles ont
+			   déjà été déplacées (reprise) ou non (première migration). Le
+			   rejeu fusionnerait les tableaux. Seule une cible créée par
+			   cette exécution prouve qu'aucun déplacement antérieur n'a pu
+			   s'y produire ; les cibles préexistantes restent bloquées. */
+			$provenFresh = true;
+			foreach (array_keys(array_intersect_key($moves, array_flip($moves))) as $crossId) {
+				if (isset($preexisting[(int) $crossId])) {
+					$provenFresh = false;
+					break;
+				}
+			}
+			if (!$provenFresh) {
+				throw new homeboardException('Migration : reprise ambiguë, déplacement croisé annulé');
+			}
 		}
 		if (count($moves) && !$hasMarker) {
 			/* Un seul UPDATE (CASE) : atomique, et le marqueur est écrit dans la
@@ -521,6 +538,13 @@ class homeboard extends eqLogic {
 	   profil restreint sans droit « r » n'ouvre pas le tableau, même en
 	   connaissant son adresse. */
 	private static function assertBoardReadable($_where) {
+		/* Migration bloquée (table héritée toujours en place, marqueur non
+		   posé) : les tableaux déjà créés gardent des rattachements anciens
+		   ou partiels. On suspend leur utilisation jusqu'à validation de la
+		   correspondance ; l'administration garde son propre chemin. */
+		if (self::legacyMigrationPending()) {
+			throw new homeboardException('503 Migration des tableaux en attente de validation');
+		}
 		$eq = self::boardEq();
 		if (!is_object($eq)) {
 			throw new homeboardException('403 Tableau de bord introuvable (' . $_where . ')');
@@ -574,12 +598,38 @@ class homeboard extends eqLogic {
 		if ($ref !== null && $ref !== '') {
 			$b = self::resolveBoard($ref);
 			if (is_array($b)) {
+				self::rememberBoardRef($ref, $b);
 				return $b;
+			}
+			/* Référence connue pendant cette session puis disparue : ne pas
+			   basculer silencieusement sur un autre tableau. Un lien initial
+			   jamais résolu garde, lui, son repli documenté. */
+			if (self::boardRefWasKnown($ref)) {
+				throw new homeboardException('403 Tableau de bord introuvable : ' . $ref);
 			}
 		}
 		/* Repli assumé pour la lecture seulement (lien périmé) ; les écritures
 		   passent par boardExists() et refusent une référence inconnue. */
 		return self::defaultBoard();
+	}
+
+	/* Références de tableau résolues pendant la session : elles servent à
+	   distinguer un lien initial périmé d'une disparition en cours de session. */
+	private static function rememberBoardRef($_ref, $_board) {
+		if (!isset($_SESSION) || !is_array($_SESSION)) {
+			return;
+		}
+		if (!isset($_SESSION['homeboard_boards']) || !is_array($_SESSION['homeboard_boards'])) {
+			$_SESSION['homeboard_boards'] = array();
+		}
+		$_SESSION['homeboard_boards'][(string) $_ref] = (int) $_board['id'];
+	}
+
+	private static function boardRefWasKnown($_ref) {
+		return isset($_SESSION) && is_array($_SESSION)
+			&& isset($_SESSION['homeboard_boards'])
+			&& is_array($_SESSION['homeboard_boards'])
+			&& isset($_SESSION['homeboard_boards'][(string) $_ref]);
 	}
 
 	public static function boardId() {
@@ -1381,10 +1431,17 @@ class homeboard extends eqLogic {
 		$rangeOf = $_h['rangeOf'];
 		$caps['state'] = $id($find(array('LIGHT_STATE'), 'info', $pn));
 		$ambOn = false;
-		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action', $pn, $ambOn));
+		$onCmd = $find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action', $pn, $ambOn);
+		$caps['on'] = $id($onCmd);
 		$ambOff = false;
 		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action', $pn, $ambOff));
-		$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action', $pn));
+		/* Bascule : uniquement la commande d'allumage retenue quand elle est
+		   elle-même une bascule. Une bascule isolée d'un autre canal — ou
+		   exposée alors que l'allumage est ambigu — ne doit pas servir de
+		   repli au frontend. */
+		$caps['toggle'] = (!$ambOn && is_object($onCmd)
+			&& strtoupper((string) $onCmd->getGeneric_type()) === 'LIGHT_TOGGLE')
+			? (int) $onCmd->getId() : null;
 		if (empty($caps['on']) && !$ambOn) {
 			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
 		}
