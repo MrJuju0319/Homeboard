@@ -78,8 +78,8 @@ aucun build : PHP + JS natif.
   Le bouton ↙ en haut à droite rend l'habillage Jeedom, et l'URL `&fullscreen=0`
   fait de même de façon permanente.
 
-- En **HTTPS**, le service worker met le shell en cache (démarrage instantané,
-  écran d'erreur propre hors ligne). En HTTP simple, l'ajout à l'écran d'accueil
+- En **HTTPS**, le service worker conserve les ressources statiques et affiche
+  une page neutre hors ligne. En HTTP simple, l'ajout à l'écran d'accueil
   fonctionne mais sans cache.
 - **Accès par le DNS Jeedom** (`https://<adresse-jeedom>/plugins/homeboard/pwa/index.php`) :
   c'est la voie recommandée, une seule origine partout. Elle exige une CSP
@@ -373,12 +373,9 @@ propre bloc de réglages.
 - La CSP de la PWA est stricte (aucun script ni style inline, pas d'`eval`,
   `object-src 'none'`, `form-action 'self'`) : le peu de style dynamique passe
   par le CSSOM.
-- Le service worker ne touche qu'aux caches `homeboard-*`, ne lit que le sien,
-  n'intercepte que les URL du plugin et ne met jamais en cache une réponse
-  redirigée (session expirée). Seules les ressources **statiques** sont
-  précachées (icônes) : le shell PHP n'est mis en cache qu'au chargement réel et
-  seulement si la réponse est bien du HTML, pour qu'une page de connexion ou une
-  erreur PHP ne puisse pas être servie à la place du tableau de bord.
+- Le service worker réserve son cache aux icônes et aux JS/CSS versionnés du plugin.
+  Le HTML personnalisé, le manifeste et les réponses AJAX ne sont pas conservés.
+  Si le stockage local est indisponible, les ressources sont demandées au réseau.
 
 ## Tests
 

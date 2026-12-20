@@ -6,6 +6,7 @@
 
 require_once dirname(__FILE__) . '/../../../core/php/core.inc.php';
 include_file('core', 'authentification', 'php');
+header('Cache-Control: private, no-store');
 
 /* Pas de session Jeedom : on sert quand même la coquille (neutre, sans
    donnée) et la page affiche un message explicite avec un lien vers Jeedom.
@@ -19,15 +20,12 @@ $hbAuth = isConnect() ? '1' : '0';
 $homeName = $hbAuth === '1' ? (string) config::byKey('homeName', 'homeboard', 'Maison') : 'Maison';
 $cssVer = @filemtime(dirname(__FILE__) . '/../desktop/css/homeboard.css');
 $jsVer = @filemtime(dirname(__FILE__) . '/../desktop/js/homeboard.js');
-/* Le shell ne contient aucune information liée à la session : il est donc
-   identique pour tous les profils et peut être mis en cache sans risque. Le
-   lien de configuration est toujours présent, mais la page de configuration
-   exige elle-même le profil administrateur. */
+/* Le HTML dépend de la session et ne doit pas être conservé. */
 $cfgUrl = '../../../index.php?v=d&p=plugin&id=homeboard';
 /* Tableau de bord demandé (?b=slug). Une valeur inconnue n'est pas une erreur :
    l'API retombe sur le tableau par défaut, l'affichage reste cohérent. */
 $boardSlug = '';
-if ($hbAuth === '1' && isset($_GET['b']) && $_GET['b'] !== '') {
+if ($hbAuth === '1' && isset($_GET['b']) && is_string($_GET['b']) && $_GET['b'] !== '') {
 	/* Un tableau est un équipement Jeedom : on résout par slug ou par id. Une
 	   valeur inconnue laisse la main au tableau par défaut. */
 	$hbBoard = homeboard::board((string) $_GET['b']);

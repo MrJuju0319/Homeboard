@@ -6,6 +6,7 @@
 
 require_once dirname(__FILE__) . '/../../../core/php/core.inc.php';
 include_file('core', 'authentification', 'php');
+header('Cache-Control: private, no-store');
 
 $name = 'Maison';
 if (isConnect()) {
@@ -21,7 +22,7 @@ if (isConnect()) {
    prises l'une pour l'autre par le navigateur.) */
 $startUrl = './index.php';
 $appId = './index.php';
-if (!empty($_GET['b'])) {
+if (isConnect() && isset($_GET['b']) && is_string($_GET['b']) && $_GET['b'] !== '') {
 	$hbBoard = homeboard::board((string) $_GET['b']);
 	if (is_array($hbBoard) && !empty($hbBoard['slug'])) {
 		$ref = rawurlencode((string) $hbBoard['slug']);
@@ -31,7 +32,6 @@ if (!empty($_GET['b'])) {
 }
 
 header('Content-Type: application/manifest+json; charset=utf-8');
-header('Cache-Control: no-cache, must-revalidate');
 
 echo json_encode(array(
 	'name' => $name,
