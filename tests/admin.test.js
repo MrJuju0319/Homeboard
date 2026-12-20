@@ -275,6 +275,73 @@ test('sauvegarde tardive de la tuile A n’efface pas la sélection et le libell
     assert.equal(env.alerts.length, alertsBefore);
 });
 
+test('sauvegarde tardive de la tuile A n’efface pas la sélection et le libellé saisis sur le même tableau', async () => {
+    const env = makeEnv();
+    env.load({ eqId: 1 });
+    await flush();
+    env.hold('saveTile');
+    pickResult(env, 11, 'Commande A');
+    env.getEl('hb-tile-label').value = 'Libellé A';
+    env.getEl('hb-add-tile').dispatch('click', {});
+    assert.equal(env.saveTileResolvers.length, 1);
+    /* Même tableau : l'utilisateur sélectionne une autre commande et saisit
+       un nouveau libellé pendant que la sauvegarde précédente est en vol. */
+    pickResult(env, 22, 'Commande B');
+    env.getEl('hb-tile-label').value = 'Libellé B';
+    env.fire('input', { target: env.getEl('hb-tile-label') });
+    const pickedEl = env.getEl('hb-cmd-picked');
+    const pickedHtml = pickedEl.innerHTML;
+    const adminBefore = env.calls.filter(c => c.action === 'adminData' && c.b === '1').length;
+    env.saveTileResolvers.shift()({});
+    await flush();
+    assert.equal(env.getEl('hb-tile-label').value, 'Libellé B');
+    assert.equal(pickedEl.innerHTML, pickedHtml);
+    assert.match(pickedEl.innerHTML, /Commande B/);
+    assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '1').length, adminBefore);
+});
+
+test('sauvegarde tardive des tuiles n’efface pas une saisie concurrente sur le même tableau', async () => {
+    const env = makeEnv();
+    env.hold('saveTiles');
+    env.setTiles([{
+        id: 5, room_id: 0, label: 'Ancien', kind: 'auto', icon: '', size: 'normal',
+        isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+    }]);
+    const fields = {
+        '.hb-t-room': { value: '0' },
+        '.hb-t-label': { value: 'Saisie A' },
+        '.hb-t-kind': { value: 'auto' },
+        '.hb-t-icon': { value: '' },
+        '.hb-t-size': { value: 'normal' },
+        '.hb-t-fav': { checked: false },
+        '.hb-t-pos': { value: '0' }
+    };
+    const tr = {
+        getAttribute: a => a === 'data-id' ? '5' : null,
+        querySelector: sel => fields[sel] || null
+    };
+    env.setTileRows([tr]);
+    env.load({ eqId: 1 });
+    await flush();
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    assert.equal(env.saveTilesResolvers.length, 1);
+    /* Même tableau : nouvelle valeur saisie pendant la sauvegarde. */
+    fields['.hb-t-label'].value = 'Saisie B';
+    env.fire('change', {
+        target: {
+            classList: { contains: c => c === 'hb-t-label' },
+            closest: sel => sel === 'tr[data-id]' ? tr : (sel === 'tr' ? tr : null)
+        }
+    });
+    const bodyBefore = env.tilesBody.innerHTML;
+    const adminBefore = env.calls.filter(c => c.action === 'adminData' && c.b === '1').length;
+    env.saveTilesResolvers.shift()({ updated: 1, rejected: 0 });
+    await flush();
+    assert.equal(fields['.hb-t-label'].value, 'Saisie B');
+    assert.equal(env.tilesBody.innerHTML, bodyBefore);
+    assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '1').length, adminBefore);
+});
+
 test('sauvegarde tardive des tuiles A ne recharge pas ni n’efface les saisies de B', async () => {
     const env = makeEnv();
     env.hold('saveTiles');
@@ -309,4 +376,20 @@ test('sauvegarde tardive des tuiles A ne recharge pas ni n’efface les saisies 
     assert.equal(fields['.hb-t-label'].value, 'Saisie B');
     assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '2').length, adminBefore);
     assert.equal(env.alerts.length, alertsBefore);
+});
+
+test('sauvegarde sans saisie concurrente recharge toujours le même tableau', async () => {
+    const env = makeEnv();
+    env.load({ eqId: 1 });
+    await flush();
+    env.hold('saveTile');
+    pickResult(env, 11, 'Commande A');
+    env.getEl('hb-tile-label').value = 'Libellé A';
+    env.getEl('hb-add-tile').dispatch('click', {});
+    const adminBefore = env.calls.filter(c => c.action === 'adminData' && c.b === '1').length;
+    env.saveTileResolvers.shift()({});
+    await flush();
+    assert.equal(env.getEl('hb-tile-label').value, '');
+    assert.equal(env.getEl('hb-cmd-picked').innerHTML, '');
+    assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '1').length, adminBefore + 1);
 });

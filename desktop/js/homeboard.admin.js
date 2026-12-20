@@ -46,6 +46,34 @@
 		eqId: CFG.eqId
 	};
 
+	/* Génération de saisie, indépendante du chargement : toute modification
+	   utilisateur d'un champ l'incrémente. Une réponse de sauvegarde n'a le
+	   droit de rafraîchir le modèle que si le tableau, loadSeq et cette
+	   génération n'ont pas bougé — une saisie en cours sur le même tableau
+	   n'est donc plus écrasée par une réponse tardive. */
+	var inputGen = 0;
+	function markInput() { inputGen++; }
+	var EDIT_IDS = {
+		'hb-tile-room': 1, 'hb-tile-label': 1, 'hb-tile-kind': 1,
+		'hb-tile-icon': 1, 'hb-tile-size': 1, 'hb-scene-room': 1
+	};
+	var EDIT_CLASSES = [
+		'hb-t-room', 'hb-t-label', 'hb-t-kind', 'hb-t-icon', 'hb-t-size',
+		'hb-t-fav', 'hb-t-pos', 'hb-wall-label', 'hb-scan-label', 'hb-scan-kind'
+	];
+	function isEditTarget(t) {
+		if (!t) { return false; }
+		if (t.id && EDIT_IDS[t.id]) { return true; }
+		var cl = t.classList;
+		if (!cl || !cl.contains) { return false; }
+		for (var i = 0; i < EDIT_CLASSES.length; i++) {
+			if (cl.contains(EDIT_CLASSES[i])) { return true; }
+		}
+		return false;
+	}
+	onRoot('input', function (e) { if (isEditTarget(e.target)) { markInput(); } });
+	onRoot('change', function (e) { if (isEditTarget(e.target)) { markInput(); } });
+
 	function esc(s) {
 		return String(s === null || s === undefined ? '' : s)
 			.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -179,7 +207,7 @@
 		if (!b) { return; }
 		var tr = b.closest('tr[data-scenario]');
 		if (!tr) { return; }
-		var board = HB.eqId, gen = loadSeq;
+		var board = HB.eqId, gen = loadSeq, edit = inputGen;
 		call('saveTile', {
 			id: 0,
 			room_id: document.getElementById('hb-scene-room').value,
@@ -191,7 +219,7 @@
 			isFavorite: 0,
 			pos: HB.tiles.length
 		}).then(function () {
-			if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
+			if (!alive || board !== HB.eqId || gen !== loadSeq || edit !== inputGen) { return; }
 			ok('{{Scène ajoutée au tableau}}');
 			return loadTiles();
 		}).catch(koAlive);
@@ -354,6 +382,7 @@
 				type: item.getAttribute('data-type') || '',
 				kind: item.getAttribute('data-kind') || ''
 			};
+			markInput();
 			/* Une commande d'action ne peut être qu'une tuile « Bouton » : on
 			   choisit le type tout de suite au lieu de laisser échouer l'ajout. */
 			if (HB.picked.type === 'action') {
@@ -373,6 +402,7 @@
 		listen(pickedEl, 'click', function (e) {
 			if (!e.target.closest('.hb-unpick')) { return; }
 			HB.picked = null;
+			markInput();
 			pickedEl.style.display = 'none';
 			pickedEl.innerHTML = '';
 		});
@@ -387,7 +417,7 @@
 				jeedomUtils.showAlert({ message: '{{Choisis d\'abord une commande Jeedom}}', level: 'danger' });
 				return;
 			}
-			var board = HB.eqId, gen = loadSeq;
+			var board = HB.eqId, gen = loadSeq, edit = inputGen;
 			call('saveTile', {
 				id: 0,
 				room_id: document.getElementById('hb-tile-room').value,
@@ -399,7 +429,7 @@
 				isFavorite: 0,
 				pos: HB.tiles.length
 			}).then(function () {
-				if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
+				if (!alive || board !== HB.eqId || gen !== loadSeq || edit !== inputGen) { return; }
 				HB.picked = null;
 				pickedEl.style.display = 'none';
 				pickedEl.innerHTML = '';
@@ -440,7 +470,7 @@
 				if (changed) { rows.push(diff); }
 			});
 			if (!rows.length) { ok('{{Aucune modification à enregistrer}}'); return; }
-			var board = HB.eqId, gen = loadSeq;
+			var board = HB.eqId, gen = loadSeq, edit = inputGen;
 			call('saveTiles', { rows: JSON.stringify(rows) }).then(function (res) {
 				if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
 				if (res.rejected) {
@@ -452,6 +482,9 @@
 				} else {
 					ok(res.updated + ' {{tuile(s) enregistrée(s)}}');
 				}
+				/* Une saisie a eu lieu sur le même tableau pendant la
+				   sauvegarde : ne pas recharger ni écraser le formulaire. */
+				if (edit !== inputGen) { return; }
 				return loadTiles();
 			}).catch(koAlive);
 		});
@@ -462,9 +495,9 @@
 		if (!del) { return; }
 		var tr = del.closest('tr[data-id]');
 		if (!tr) { return; }
-		var board = HB.eqId, gen = loadSeq;
+		var board = HB.eqId, gen = loadSeq, edit = inputGen;
 		call('deleteTile', { id: tr.getAttribute('data-id') }).then(function () {
-			if (!alive || board !== HB.eqId || gen !== loadSeq) { return; }
+			if (!alive || board !== HB.eqId || gen !== loadSeq || edit !== inputGen) { return; }
 			return loadTiles();
 		}).catch(koAlive);
 	});
