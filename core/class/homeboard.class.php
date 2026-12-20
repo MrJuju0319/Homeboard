@@ -234,22 +234,50 @@ class homeboard extends eqLogic {
 		/* Reprise : une exécution précédente a pu déplacer les tuiles puis
 		   s'interrompre avant le renommage. Le marqueur durable (écrit dans la
 		   même transaction que les déplacements) dit que c'est déjà fait ;
-		   rejouer les déplacements fusionnerait les tableaux. */
+		   rejouer les déplacements fusionnerait les tableaux.
+
+		   Un marqueur vide ou illisible est normalisé en absence de marqueur :
+		   on recompose alors la correspondance par les slugs (idempotente) et
+		   on rejoue le déplacement, plutôt que de renommer la table héritée
+		   en laissant les tuiles rattachées aux anciens identifiants. */
 		$done = self::stateGet('migrationTilesDone');
+		if ($done !== null) {
+			$done = trim((string) $done);
+			if ($done === '') {
+				$done = null;
+			}
+		}
 		$rows = DB::Prepare('SELECT * FROM homeboard_board ORDER BY pos, id', array(), DB::FETCH_TYPE_ALL);
 		if (!is_array($rows)) {
 			throw new Exception('Homeboard : lecture de homeboard_board impossible');
 		}
 
 		$map = array();
-		if ($done !== null && $done !== '') {
+		$hasMarker = false;
+		if ($done !== null) {
 			$decoded = json_decode($done, true);
-			if (is_array($decoded)) {
+			$valid = is_array($decoded) && count($decoded) > 0;
+			if ($valid) {
+				foreach ($decoded as $k => $v) {
+					$kOk = is_int($k) || (is_string($k) && ctype_digit($k));
+					$vOk = is_int($v) || (is_string($v) && ctype_digit($v));
+					if (!$kOk || !$vOk || (int) $k <= 0 || (int) $v <= 0) {
+						$valid = false;
+						break;
+					}
+				}
+			}
+			if ($valid) {
+				$hasMarker = true;
 				foreach ($decoded as $k => $v) {
 					$map[(int) $k] = (int) $v;
 				}
+			} else {
+				log::add(self::PLUGIN_ID, 'error', 'Migration : marqueur de tuiles invalide, correspondance recomposée');
+				$done = null;
 			}
-		} elseif (count($rows)) {
+		}
+		if (!$hasMarker && count($rows)) {
 			$existing = array();
 			foreach (self::boards() as $b) {
 				$existing[(string) $b['slug']] = (int) $b['id'];
@@ -287,7 +315,7 @@ class homeboard extends eqLogic {
 				$moves[(int) $oldId] = (int) $newId;
 			}
 		}
-		if (count($moves) && $done === null) {
+		if (count($moves) && !$hasMarker) {
 			/* Un seul UPDATE (CASE) : atomique, et le marqueur est écrit dans la
 			   même transaction que le déplacement. Une reprise ne rejoue donc
 			   jamais un déplacement déjà validé. */
@@ -309,6 +337,26 @@ class homeboard extends eqLogic {
 			} catch (Throwable $e) {
 				$pdo->rollBack();
 				throw $e;
+			}
+		}
+		/* Contrôle du rattachement AVANT renommage : si des tuiles pointent
+		   encore vers un ancien identifiant censé avoir été déplacé, la table
+		   héritée reste en place pour permettre une reprise sans perte. */
+		$targets = array();
+		foreach ($moves as $newId) {
+			$targets[(int) $newId] = true;
+		}
+		$leftovers = array();
+		foreach ($moves as $oldId => $newId) {
+			if (!isset($targets[(int) $oldId])) {
+				$leftovers[] = (int) $oldId;
+			}
+		}
+		if (count($leftovers)) {
+			$ph = implode(',', array_fill(0, count($leftovers), '?'));
+			$left = DB::Prepare('SELECT COUNT(*) AS n FROM homeboard_tile WHERE eq_id IN (' . $ph . ')', $leftovers, DB::FETCH_TYPE_ROW);
+			if (!is_array($left) || (int) $left['n'] > 0) {
+				throw new homeboardException('Homeboard : tuiles non rattachées après migration, renommage annulé');
 			}
 		}
 		/* Renommage en dernier : la table reste la sauvegarde de la migration. */
@@ -452,15 +500,15 @@ class homeboard extends eqLogic {
 	private static function assertBoardReadable($_where) {
 		$eq = self::boardEq();
 		if (!is_object($eq)) {
-			throw new homeboardException('Tableau de bord introuvable (' . $_where . ')');
+			throw new homeboardException('403 Tableau de bord introuvable (' . $_where . ')');
 		}
 		if (!$eq->hasRight('r')) {
-			throw new homeboardException('Accès non autorisé à ce tableau de bord (' . $_where . ')');
+			throw new homeboardException('403 Accès non autorisé à ce tableau de bord (' . $_where . ')');
 		}
 		/* Tableau désactivé dans Jeedom : plus de lecture, plus d'exécution.
 		   L'administration garde son propre chemin et peut toujours le modifier. */
 		if ((int) $eq->getIsEnable() !== 1) {
-			throw new homeboardException('Ce tableau de bord est désactivé dans Jeedom');
+			throw new homeboardException('403 Ce tableau de bord est désactivé dans Jeedom');
 		}
 	}
 
@@ -1119,7 +1167,10 @@ class homeboard extends eqLogic {
 				try {
 					self::saveTile($merged);
 					$updated++;
-				} catch (Exception $e) {
+				} catch (homeboardException $e) {
+					/* Seul un refus métier est rattaché à la ligne ; une erreur
+					   technique (SQL, plugin) doit annuler tout le lot et remonter
+					   pour être remplacée par un message neutre côté client. */
 					$errors[] = 'Tuile ' . $id . ' : ' . $e->getMessage();
 				}
 			}
@@ -1217,7 +1268,10 @@ class homeboard extends eqLogic {
 			return str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç', ' ', '-', '_'),
 				array('e', 'e', 'e', 'e', 'a', 'a', 'c', '', '', ''), $n);
 		};
-		$find = function ($gts, $type, $pilotName = null) use ($byGt, $norm) {
+		$find = function ($gts, $type, $pilotName = null, &$ambiguous = null) use ($byGt, $norm) {
+			if ($ambiguous !== null) {
+				$ambiguous = false;
+			}
 			$cands = array();
 			foreach ((array) $gts as $gt) {
 				if (!isset($byGt[$gt])) {
@@ -1232,37 +1286,47 @@ class homeboard extends eqLogic {
 			if (count($cands) === 1) {
 				return $cands[0];
 			}
-			if (count($cands) > 1 && $pilotName !== null && trim((string) $pilotName) !== '') {
-				$pn = $norm($pilotName);
-				$exact = array();
-				foreach ($cands as $c) {
-					if ($norm($c->getName()) === $pn) {
-						$exact[] = $c;
+			if (count($cands) > 1) {
+				if ($pilotName !== null && trim((string) $pilotName) !== '') {
+					$pn = $norm($pilotName);
+					$exact = array();
+					foreach ($cands as $c) {
+						if ($norm($c->getName()) === $pn) {
+							$exact[] = $c;
+						}
+					}
+					if (count($exact) === 1) {
+						return $exact[0];
 					}
 				}
-				if (count($exact) === 1) {
-					return $exact[0];
+				/* Plusieurs candidats sans corrélation unique : ambiguïté, et non
+				   simple absence (qui seule autorise le repli par nom). */
+				if ($ambiguous !== null) {
+					$ambiguous = true;
 				}
 			}
 			return null;
 		};
 		/* Repli quand l'équipement n'a pas de type générique sur ses actions
 		   (fréquent sur les virtuels) : on reconnaît le nom de la commande. */
-		$findByName = function ($patterns) use ($_eq) {
+		$findByName = function ($patterns) use ($_eq, $norm) {
+			$matches = array();
 			foreach ($_eq->getCmd() as $c) {
 				if ($c->getType() !== 'action') {
 					continue;
 				}
-				$n = strtolower(trim((string) $c->getName()));
-				$n = str_replace(array('é', 'è', 'ê', 'ë', 'à', 'â', 'ç', ' ', '-', '_'),
-					array('e', 'e', 'e', 'e', 'a', 'a', 'c', '', '', ''), $n);
-				foreach ($patterns as $p) {
+				$n = $norm($c->getName());
+				foreach ((array) $patterns as $p) {
 					if (preg_match($p, $n)) {
-						return $c;
+						$matches[(int) $c->getId()] = $c;
+						break;
 					}
 				}
 			}
-			return null;
+			/* Repli par nom seulement si une seule commande correspond : sur un
+			   équipement multicanaux, deux actions homonymes rendent le choix
+			   ambigu et aucune capacité n'est exposée. */
+			return count($matches) === 1 ? reset($matches) : null;
 		};
 		$id = function ($cmd) {
 			return is_object($cmd) ? (int) $cmd->getId() : null;
@@ -1293,13 +1357,15 @@ class homeboard extends eqLogic {
 		$pn = (string) $_cmd->getName();
 		$rangeOf = $_h['rangeOf'];
 		$caps['state'] = $id($find(array('LIGHT_STATE'), 'info', $pn));
-		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action', $pn));
-		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action', $pn));
+		$ambOn = false;
+		$caps['on'] = $id($find(array('LIGHT_ON', 'LIGHT_TOGGLE'), 'action', $pn, $ambOn));
+		$ambOff = false;
+		$caps['off'] = $id($find(array('LIGHT_OFF'), 'action', $pn, $ambOff));
 		$caps['toggle'] = $id($find(array('LIGHT_TOGGLE'), 'action', $pn));
-		if (empty($caps['on'])) {
+		if (empty($caps['on']) && !$ambOn) {
 			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
 		}
-		if (empty($caps['off'])) {
+		if (empty($caps['off']) && !$ambOff) {
 			$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
 		}
 		$caps['bri'] = $id($find(array('LIGHT_BRIGHTNESS'), 'info', $pn));
@@ -1367,12 +1433,14 @@ class homeboard extends eqLogic {
 		   assigner l'id d'une commande d'action ferait exécuter l'action à
 		   chaque lecture de valeur (stateOf → execCmd). */
 		$caps['state'] = ($_cmd->getType() === 'info') ? (int) $_cmd->getId() : null;
-		$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action', $pn));
-		$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action', $pn));
-		if (empty($caps['on'])) {
+		$ambOn = false;
+		$caps['on'] = $id($find(array('ENERGY_ON', 'LIGHT_ON'), 'action', $pn, $ambOn));
+		$ambOff = false;
+		$caps['off'] = $id($find(array('ENERGY_OFF', 'LIGHT_OFF'), 'action', $pn, $ambOff));
+		if (empty($caps['on']) && !$ambOn) {
 			$caps['on'] = $id($findByName(array('/^(on|allumer|allume|marche|activer|enable)$/')));
 		}
-		if (empty($caps['off'])) {
+		if (empty($caps['off']) && !$ambOff) {
 			$caps['off'] = $id($findByName(array('/^(off|eteindre|eteins|arret|arreter|stop|desactiver|disable)$/')));
 		}
 		return $caps;
@@ -1893,7 +1961,7 @@ class homeboard extends eqLogic {
 	public static function getLayout() {
 		$b = self::board();
 		if (is_array($b) && isset($b['isEnable']) && (int) $b['isEnable'] !== 1) {
-			throw new homeboardException('Ce tableau de bord est désactivé dans Jeedom');
+			throw new homeboardException('403 Ce tableau de bord est désactivé dans Jeedom');
 		}
 		self::assertBoardReadable('layout');
 		$rooms = self::rooms(false);
@@ -2372,7 +2440,7 @@ class homeboard extends eqLogic {
 					'eq_name' => (string) $r['name'],
 					'object' => (string) $objName,
 					'room' => (string) $roomTarget,
-					'room_id' => (is_array($existingRoom) && !empty($existingRoom['id'])) ? (int) $existingRoom['id'] : 0,
+					'room_id' => ((int) $existingRoom > 0) ? (int) $existingRoom : 0,
 					'room_icon' => self::roomIconFor($objName),
 					'cmd_id' => (int) $c['id'],
 					'cmd_name' => (string) $c['name'],

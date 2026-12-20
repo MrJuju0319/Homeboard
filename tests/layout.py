@@ -27,11 +27,13 @@ class DB {
 }
 class eqLogic {
     static $allowed=true;
+    static $enable=1;
+    static $missing=false;
     static $lists=0;
-    static function byId($id) { return new self; }
+    static function byId($id) { return self::$missing ? null : new self; }
     function getEqType_name() { return 'homeboard'; }
     function getName() { return 'Sonde'; }
-    function getIsEnable() { return 1; }
+    function getIsEnable() { return self::$enable; }
     function hasRight($r) { return self::$allowed; }
     function getCmd() { self::$lists++; return [cmd::byId(8)]; }
 }
@@ -67,5 +69,20 @@ $data=homeboard::getLayout();
 if ($data['charts'][0]['cmd_id']!==8 || $data['charts'][0]['value']!==3 || $data['favorites'][0]['state']['value']!==2) exit(5);
 echo "Mesure distincte OK; ";
 eqLogic::$allowed=false;
-try { homeboard::getLayout(); exit(4); } catch (homeboardException $e) { echo 'Droits OK'; }
+try { homeboard::getLayout(); exit(4); } catch (homeboardException $e) {
+    if (strpos($e->getMessage(), '403 ') !== 0) exit(6);
+    echo 'Droits 403 OK; ';
+}
+eqLogic::$allowed=true;
+eqLogic::$enable=0;
+try { homeboard::getLayout(); exit(7); } catch (homeboardException $e) {
+    if (strpos($e->getMessage(), '403 ') !== 0) exit(8);
+    echo 'Désactivé 403 OK; ';
+}
+eqLogic::$enable=1;
+eqLogic::$missing=true;
+try { homeboard::getLayout(); exit(9); } catch (homeboardException $e) {
+    if (strpos($e->getMessage(), '403 ') !== 0) exit(10);
+    echo 'Disparu 403 OK; ';
+}
 """], cwd=base, check=True)
