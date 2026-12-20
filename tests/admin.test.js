@@ -92,13 +92,18 @@ function makeEnv() {
         dispatch(type, ev) { (docListeners[type] || []).slice().forEach(fn => fn(ev)); }
     };
     const calls = [], alerts = [], scanResolvers = [], importResolvers = [];
-    const saveTileResolvers = [], saveTilesResolvers = [], held = new Set();
+    const saveTileResolvers = [], saveTilesResolvers = [], adminDataResolvers = [], held = new Set();
     const response = result => ({ json: () => Promise.resolve({ state: 'ok', result }) });
     function fetch(url, opts) {
         const params = new URLSearchParams(opts.body);
         const action = params.get('action');
         calls.push({ action, b: params.get('b'), params: Object.fromEntries(params) });
-        if (action === 'adminData') return Promise.resolve(response({ tiles: adminTiles, rooms: [], board: null }));
+        if (action === 'adminData') {
+            if (held.has('adminData')) {
+                return new Promise(resolve => adminDataResolvers.push(r => resolve(response(r))));
+            }
+            return Promise.resolve(response({ tiles: adminTiles, rooms: [], board: null }));
+        }
         if (action === 'scenarios' || action === 'searchCmd') return Promise.resolve(response([]));
         if (action === 'scan') return new Promise(resolve => scanResolvers.push(r => resolve(response(r))));
         if (action === 'import') return new Promise(resolve => importResolvers.push(r => resolve(response(r))));
@@ -130,8 +135,10 @@ function makeEnv() {
     }
     return {
         load, fire, calls, alerts, window, root, document, getEl,
-        scanResolvers, importResolvers, saveTileResolvers, saveTilesResolvers, tilesBody, scenesBody, scanBody,
+        scanResolvers, importResolvers, saveTileResolvers, saveTilesResolvers, adminDataResolvers,
+        tilesBody, scenesBody, scanBody,
         hold(action) { held.add(action); },
+        release(action) { held.delete(action); },
         setTiles(tiles) { adminTiles = tiles; },
         setTileRows(rows) { tileRows = rows; }
     };
@@ -376,6 +383,136 @@ test('sauvegarde tardive des tuiles A ne recharge pas ni n’efface les saisies 
     assert.equal(fields['.hb-t-label'].value, 'Saisie B');
     assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '2').length, adminBefore);
     assert.equal(env.alerts.length, alertsBefore);
+});
+
+/* Ligne de tuile factice : champs relus par saveTiles et cible des
+   événements d'édition du tableau. */
+function tileFixture(env) {
+    const fields = {
+        '.hb-t-room': { value: '0' },
+        '.hb-t-label': { value: 'Ancien' },
+        '.hb-t-kind': { value: 'auto' },
+        '.hb-t-icon': { value: '' },
+        '.hb-t-size': { value: 'normal' },
+        '.hb-t-fav': { checked: false },
+        '.hb-t-pos': { value: '0' }
+    };
+    const tr = {
+        getAttribute: a => a === 'data-id' ? '5' : null,
+        querySelector: sel => fields[sel] || null
+    };
+    env.setTiles([{
+        id: 5, room_id: 0, label: 'Ancien', kind: 'auto', icon: '', size: 'normal',
+        isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+    }]);
+    env.setTileRows([tr]);
+    return {fields, tr};
+}
+
+function editTileLabel(env, tr, value) {
+    const target = {
+        classList: { contains: c => c === 'hb-t-label' },
+        closest: sel => sel === 'tr[data-id]' ? tr : null
+    };
+    env.fire('change', {target: Object.assign({value}, target)});
+    env.fire('input', {target: Object.assign({value}, target)});
+}
+
+test('rechargement adminData : une saisie faite pendant la requête n’est pas écrasée', async () => {
+    const env = makeEnv();
+    const {fields, tr} = tileFixture(env);
+    env.load({eqId: 1});
+    await flush();
+    env.hold('adminData');
+    /* Rechargement en vol du même tableau (retour de sauvegarde, import…). */
+    env.window.printEqLogic({id: 1});
+    await flush();
+    assert.equal(env.adminDataResolvers.length, 1);
+    /* L'utilisateur modifie un libellé pendant que adminData répond. */
+    fields['.hb-t-label'].value = 'Saisie en cours';
+    editTileLabel(env, tr, 'Saisie en cours');
+    const bodyBefore = env.tilesBody.innerHTML;
+    env.adminDataResolvers.shift()({
+        tiles: [{
+            id: 5, room_id: 0, label: 'Serveur', kind: 'auto', icon: '', size: 'normal',
+            isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+        }],
+        rooms: [], board: null
+    });
+    await flush();
+    assert.equal(fields['.hb-t-label'].value, 'Saisie en cours');
+    assert.equal(env.tilesBody.innerHTML, bodyBefore);
+});
+
+test('sauvegarde avec saisie concurrente : revenir au libellé initial envoie la modification', async () => {
+    const env = makeEnv();
+    const {fields, tr} = tileFixture(env);
+    env.hold('saveTiles');
+    env.load({eqId: 1});
+    await flush();
+    fields['.hb-t-label'].value = 'Saisie A';
+    editTileLabel(env, tr, 'Saisie A');
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    assert.equal(env.saveTilesResolvers.length, 1);
+    /* Nouvelle saisie sur le même tableau pendant l'envoi : pas de rechargement,
+       le serveur enregistre pourtant « Saisie A ». */
+    fields['.hb-t-label'].value = 'Saisie B';
+    editTileLabel(env, tr, 'Saisie B');
+    env.saveTilesResolvers.shift()({updated: 1, rejected: 0});
+    await flush();
+    assert.equal(fields['.hb-t-label'].value, 'Saisie B');
+    /* L'utilisateur revient au libellé initialement affiché. */
+    fields['.hb-t-label'].value = 'Ancien';
+    editTileLabel(env, tr, 'Ancien');
+    env.release('saveTiles');
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    await flush();
+    const saves = env.calls.filter(c => c.action === 'saveTiles');
+    assert.equal(saves.length, 2);
+    const rows = JSON.parse(saves[1].params.rows);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].label, 'Ancien');
+    assert.ok(!env.alerts.some(a => /Aucune modification/.test(a.message || '')));
+});
+
+test('un adminData parti avant une sauvegarde ne rétablit pas l’ancienne référence', async () => {
+    const env = makeEnv();
+    const {fields, tr} = tileFixture(env);
+    env.load({eqId: 1});
+    await flush();
+    env.hold('adminData');
+    /* Rechargement en vol, antérieur à la sauvegarde. */
+    env.window.printEqLogic({id: 1});
+    await flush();
+    assert.equal(env.adminDataResolvers.length, 1);
+    env.hold('saveTiles');
+    fields['.hb-t-label'].value = 'Saisie A';
+    editTileLabel(env, tr, 'Saisie A');
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    assert.equal(env.saveTilesResolvers.length, 1);
+    /* Saisie concurrente : la sauvegarde ne relance pas de rechargement. */
+    fields['.hb-t-label'].value = 'Saisie B';
+    editTileLabel(env, tr, 'Saisie B');
+    env.saveTilesResolvers.shift()({updated: 1, rejected: 0});
+    await flush();
+    /* La réponse antérieure arrive enfin, avec l'ancien libellé. */
+    env.adminDataResolvers.shift()({
+        tiles: [{
+            id: 5, room_id: 0, label: 'Ancien', kind: 'auto', icon: '', size: 'normal',
+            isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+        }], rooms: [], board: null
+    });
+    await flush();
+    assert.equal(fields['.hb-t-label'].value, 'Saisie B');
+    /* Retour au libellé initial : le serveur porte « Saisie A ». */
+    fields['.hb-t-label'].value = 'Ancien';
+    editTileLabel(env, tr, 'Ancien');
+    env.release('saveTiles');
+    env.getEl('hb-save-tiles').dispatch('click', {});
+    await flush();
+    const saves = env.calls.filter(c => c.action === 'saveTiles');
+    assert.equal(saves.length, 2);
+    assert.equal(JSON.parse(saves[1].params.rows)[0].label, 'Ancien');
 });
 
 test('sauvegarde sans saisie concurrente recharge toujours le même tableau', async () => {

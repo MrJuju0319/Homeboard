@@ -53,6 +53,10 @@
 	   n'est donc plus écrasée par une réponse tardive. */
 	var inputGen = 0;
 	function markInput() { inputGen++; }
+	/* Incrémentée dès qu'un lot enregistré devient la nouvelle référence des
+	   champs : un adminData parti avant cet enregistrement ne doit pas
+	   rétablir l'ancienne référence à son retour. */
+	var savedGen = 0;
 	var EDIT_IDS = {
 		'hb-tile-room': 1, 'hb-tile-label': 1, 'hb-tile-kind': 1,
 		'hb-tile-icon': 1, 'hb-tile-size': 1, 'hb-scene-room': 1
@@ -439,6 +443,24 @@
 		});
 	}
 
+	/* Le serveur n'indique pas quelles lignes d'un lot partiel ont été
+	   acceptées : la référence des champs n'est donc actualisée que lorsque
+	   tout le lot a été enregistré. Sans cela, revenir à l'ancienne valeur
+	   d'un champ modifié pendant l'envoi donnerait « Aucune modification »
+	   alors que le serveur porte la valeur qui vient d'être envoyée. */
+	function applySavedRows(rows) {
+		var byId = {};
+		(HB.tiles || []).forEach(function (t) { byId[String(t.id)] = t; });
+		(rows || []).forEach(function (row) {
+			var tile = byId[String(row.id)];
+			if (!tile) { return; }
+			Object.keys(row).forEach(function (k) {
+				if (k !== 'id') { tile[k] = row[k]; }
+			});
+		});
+		savedGen++;
+	}
+
 	var saveTilesBtn = document.getElementById('hb-save-tiles');
 	if (saveTilesBtn) {
 		listen(saveTilesBtn, 'click', function () {
@@ -482,6 +504,9 @@
 				} else {
 					ok(res.updated + ' {{tuile(s) enregistrée(s)}}');
 				}
+				/* Les valeurs réellement envoyées deviennent la référence de
+				   comparaison, même sans rechargement. */
+				if (!res.rejected) { applySavedRows(rows); }
 				/* Une saisie a eu lieu sur le même tableau pendant la
 				   sauvegarde : ne pas recharger ni écraser le formulaire. */
 				if (edit !== inputGen) { return; }
@@ -698,10 +723,14 @@
 
 	function loadTiles() {
 		if (!alive) { return Promise.resolve(); }
-		var seq = ++loadSeq;
+		var seq = ++loadSeq, edit = inputGen, saved = savedGen;
 		return call('adminData').then(function (d) {
 			/* Réponse d'un tableau précédent (changement rapide) : ignorée. */
 			if (!alive || seq !== loadSeq) { return; }
+			/* Une sauvegarde du même tableau a été enregistrée depuis le
+			   début de ce chargement : la réponse est antérieure et ne doit
+			   pas rétablir l'ancienne référence des champs. */
+			if (saved !== savedGen) { return; }
 			HB.tiles = d.tiles || [];
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
@@ -709,14 +738,17 @@
 			/* Un import peut créer des pièces : les listes déroulantes doivent
 			   les voir. */
 			if (hadRooms !== HB.rooms.length) { refreshRoomSelects(); }
-			renderTiles();
+			/* Une saisie a eu lieu depuis le début du chargement : le modèle
+			   (référence) suit la réponse, mais pas le rendu, sinon les
+			   champs en cours d'édition seraient écrasés. */
+			if (edit === inputGen) { renderTiles(); }
 			return call('scenarios').then(function (list) {
 				if (!alive || seq !== loadSeq) { return; }
 				HB.scenes = list || [];
 				renderScenes();
 			}).catch(function () { if (alive && seq === loadSeq) { renderScenes(); } });
 		}).catch(function (e) {
-			if (!alive || seq !== loadSeq) { return; }
+			if (!alive || seq !== loadSeq || edit !== inputGen) { return; }
 			var tb = document.querySelector('#hb-tiles tbody');
 			if (tb) { tb.innerHTML = '<tr><td colspan="10" class="text-center text-danger">' + esc(e.message) + '</td></tr>'; }
 		});
