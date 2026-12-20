@@ -1137,7 +1137,7 @@ if (!$blocked) { fwrite(STDERR, "collision Canal-1: exec croisé accepté\n"); e
    caps() ni par allowedActions() ni par exec(). */
 homeboardState::$execSpy = function ($_id, $_v) {};
 $multiCases = array(
-    array('', '', 'Off', '', 'switch', 'off'),
+    array('', '', 'Off', '', 'switch', 'off', 'binary'),
     array('FLAP_STATE', 'SHUTTER_STATE', 'Monter B', 'FLAP_UP', 'shutter', 'up'),
     array('ENERGY_STATE', 'LIGHT_STATE', 'Allumer B', 'LIGHT_ON', 'switch', 'on'),
     array('THERMOSTAT_STATE_NAME', 'THERMOSTAT_STATE_NAME', 'Eco B', 'THERMOSTAT_SET_MODE', 'thermostat', 'modes'),
@@ -1147,8 +1147,9 @@ $ci = 0;
 foreach ($multiCases as $case) {
     $ci++;
     $devM = new fakeDevice(array());
-    $ma = new cmd(10, 'Canal A', $case[0], 'info', $devM);
-    $mb = new cmd(20, 'Canal B', $case[1], 'info', $devM);
+    $subM = isset($case[6]) ? $case[6] : 'numeric';
+    $ma = new cmd(10, 'Canal A', $case[0], 'info', $devM, $subM);
+    $mb = new cmd(20, 'Canal B', $case[1], 'info', $devM, $subM);
     $mx = new cmd(30, $case[2], $case[3], 'action', $devM, 'other');
     $devM->cmds = array($ma, $mb, $mx);
     cmd::$all = array(10 => $ma, 20 => $mb, 30 => $mx);
