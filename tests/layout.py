@@ -33,18 +33,21 @@ class eqLogic {
     function getName() { return 'Sonde'; }
     function getIsEnable() { return 1; }
     function hasRight($r) { return self::$allowed; }
-    function getCmd() { self::$lists++; return []; }
+    function getCmd() { self::$lists++; return [cmd::byId(8)]; }
 }
 class cmd {
-    static $reads=0;
-    static function byId($id) { return $id===7 ? new self : null; }
-    function getId() { return 7; }
+    static $reads=0, $composite=false;
+    private $id;
+    function __construct($id) { $this->id=$id; }
+    static function byId($id) { return in_array($id,[7,8],true) ? new self($id) : null; }
+    function getId() { return $this->id; }
+    function getGeneric_type() { return 'POWER'; }
     function getName() { return 'Mesure'; }
     function getEqLogic() { return new eqLogic; }
     function getType() { return 'info'; }
     function getSubType() { return 'numeric'; }
     function getUnite() { return 'W'; }
-    function getIsHistorized() { return 1; }
+    function getIsHistorized() { return !self::$composite || $this->id===8; }
     function execCmd() { return ++self::$reads; }
 }
 """)
@@ -59,6 +62,10 @@ printf("rooms=%d reads=%d lists=%d\\n", DB::$rooms, cmd::$reads, eqLogic::$lists
 if (count($data['favorites'])!==1 || count($data['charts'])!==1 || count(homeboard::accessibleTiles())!==1) exit(1);
 if ($data['charts'][0]['value']!==$data['favorites'][0]['state']['value']) exit(2);
 if (DB::$rooms!==1 || cmd::$reads!==1 || eqLogic::$lists!==0) exit(3);
+cmd::$composite=true;
+$data=homeboard::getLayout();
+if ($data['charts'][0]['cmd_id']!==8 || $data['charts'][0]['value']!==3 || $data['favorites'][0]['state']['value']!==2) exit(5);
+echo "Mesure distincte OK; ";
 eqLogic::$allowed=false;
 try { homeboard::getLayout(); exit(4); } catch (homeboardException $e) { echo 'Droits OK'; }
 """], cwd=base, check=True)
