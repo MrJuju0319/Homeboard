@@ -93,7 +93,7 @@ function makeEnv() {
     };
     const calls = [], alerts = [], scanResolvers = [], importResolvers = [];
     const saveTileResolvers = [], saveTilesResolvers = [], adminDataResolvers = [], held = new Set();
-    const response = result => ({ json: () => Promise.resolve({ state: 'ok', result }) });
+    const response = result => ({ json: () => Promise.resolve(result && result.__error ? {state: 'error', result: result.__error} : {state: 'ok', result}) });
     function fetch(url, opts) {
         const params = new URLSearchParams(opts.body);
         const action = params.get('action');
@@ -773,13 +773,196 @@ test('départ : gabarit du résumé, du détail et du lien de confirmation', () 
     assert.match(php, /<summary[^>]*min-height:44px[^>]*>\{\{Vérifier ou modifier les tuiles\}\}<\/summary>/);
     assert.match(php, /<div style="overflow-x:auto">/);
     assert.match(php, /id="hb-do-import"[^>]*min-height:44px|min-height:44px[^>]*id="hb-do-import"/);
+    assert.match(php, /<a id="hb-start-open"[^>]*style="display:none;min-height:44px"[^>]*target="_blank"[^>]*rel="noopener"/);
     const wrap = php.indexOf('<div id="hb-scan-wrap"');
     const summary = php.indexOf('id="hb-start-summary"');
     const details = php.indexOf('id="hb-start-details"');
     const table = php.indexOf('id="hb-scan-table"');
     const close = php.indexOf('</details>', details);
+    const count = php.indexOf('id="hb-scan-count"');
     const importBtn = php.indexOf('id="hb-do-import"');
+    const startOpen = php.indexOf('id="hb-start-open"');
+    assert.ok(startOpen >= 0 && startOpen < wrap);
     assert.ok(wrap < summary && summary < details);
     assert.ok(details < table && table < close);
+    assert.ok(close < count && count < importBtn);
     assert.ok(close < importBtn);
+});
+
+test('départ : import unique et lien du tableau confirmé', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    const btn = e.getEl('hb-do-import');
+    btn.dispatch('click', {});
+    btn.dispatch('click', {});
+    assert.equal(e.calls.filter(x => x.action === 'import').length, 1);
+    assert.equal(e.importResolvers.length, 1);
+    assert.equal(btn.disabled, true);
+    e.hold('adminData');
+    e.importResolvers.shift()({created: 1, skipped: 0});
+    await flush();
+    const link = e.getEl('hb-start-open');
+    assert.equal(link.style.display, 'none');
+    assert.equal(e.adminDataResolvers.length, 1);
+    link.setAttribute = (k, v) => { link[k] = v; };
+    e.adminDataResolvers.shift()({tiles: [{id: 12, kind: 'light'}], rooms: [], board: {id: 1, slug: 'salon'}});
+    await flush();
+    assert.equal(link.href, '/pwa/?b=1');
+    assert.equal(link.style.display, '');
+    assert.equal(e.getEl('hb-start').style.display, 'none');
+    e.window.printEqLogic({id: 2});
+    assert.equal(link.style.display, 'none');
+    assert.equal(btn.disabled, false);
+    e.adminDataResolvers.shift()({tiles: [], rooms: [], board: {id: 2}});
+    await flush();
+    assert.equal(link.style.display, 'none');
+});
+
+test('départ : import en erreur laisse réessayer sans perdre la sélection', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    e.hold('adminData');
+    const btn = e.getEl('hb-do-import');
+    btn.dispatch('click', {});
+    assert.equal(btn.disabled, true);
+    assert.equal(e.importResolvers.length, 1);
+    e.importResolvers.shift()({__error: 'Refus import'});
+    await flush();
+    assert.match(e.alerts.at(-1).message, /Refus import/);
+    assert.equal(btn.disabled, false);
+    assert.match(e.getEl('hb-start-summary').textContent, /Salon : Lampe/);
+    assert.match(e.getEl('hb-scan-count').textContent, /^1 /);
+    assert.equal(e.calls.filter(x => x.action === 'import').length, 1);
+    btn.dispatch('click', {});
+    assert.equal(e.importResolvers.length, 1);
+    assert.equal(e.calls.filter(x => x.action === 'import').length, 2);
+    assert.equal(btn.disabled, true);
+    e.importResolvers.shift()({created: 1, skipped: 0});
+    await flush();
+    const link = e.getEl('hb-start-open');
+    link.setAttribute = (k, v) => { link[k] = v; };
+    assert.equal(e.adminDataResolvers.length, 1);
+    e.adminDataResolvers.shift()({tiles: [{id: 12, kind: 'light'}], rooms: [], board: {id: 1}});
+    await flush();
+    assert.equal(link.style.display, '');
+    assert.equal(link.href, '/pwa/?b=1');
+});
+
+test('départ : plus de 500 tuiles cochées sont refusées avant envoi', async () => {
+    const e = makeEnv();
+    e.load({eqId: 1});
+    await flush();
+    e.getEl('hb-filter-room').value = '*';
+    e.getEl('hb-scan').dispatch('click', {});
+    const rows = Array.from({length: 501}, (_, i) => ({
+        cmd_id: i + 1, cmd_name: 'C' + i, eq_id: 1, eq_name: 'E', room: 'Salon', object: 'Salon',
+        room_id: 1, label: 'C' + i, kind: 'auto', gt: 'LIGHT_STATE'
+    }));
+    e.scanResolvers.shift()(rows);
+    await flush();
+    const btn = e.getEl('hb-do-import');
+    btn.dispatch('click', {});
+    assert.equal(e.importResolvers.length, 0);
+    assert.match(e.alerts.at(-1).message, /500/);
+    assert.equal(btn.disabled, false);
+});
+
+test('départ : lien seulement après relecture du même tableau non vide', async () => {
+    const cases = [
+        {name: 'tableau relu vide', readback: {tiles: [], rooms: [], board: {id: 1}}, created: 1},
+        {name: 'autre tableau relu', readback: {tiles: [{id: 12}], rooms: [], board: {id: 2}}, created: 1},
+        {name: 'tableau absent de la relecture', readback: {tiles: [{id: 12}], rooms: [], board: null}, created: 1},
+        {name: 'aucune création', readback: {tiles: [{id: 12}], rooms: [], board: {id: 1}}, created: 0}
+    ];
+    for (const c of cases) {
+        const e = await startFixture();
+        e.scanResolvers.shift()(startRows);
+        await flush();
+        e.hold('adminData');
+        e.getEl('hb-do-import').dispatch('click', {});
+        e.importResolvers.shift()({created: c.created, skipped: c.created ? 0 : 1});
+        await flush();
+        const link = e.getEl('hb-start-open');
+        link.setAttribute = (k, v) => { link[k] = v; };
+        e.adminDataResolvers.shift()(c.readback);
+        await flush();
+        assert.equal(link.style.display, 'none', c.name);
+        assert.equal(link.href, undefined, c.name);
+    }
+});
+
+test('départ : changement de tableau détruit le contexte du départ', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    const btn = e.getEl('hb-do-import');
+    btn.dispatch('click', {});
+    assert.equal(e.importResolvers.length, 1);
+    assert.equal(btn.disabled, true);
+    e.hold('adminData');
+    e.window.printEqLogic({id: 2});
+    await flush();
+    assert.equal(btn.disabled, false);
+    assert.equal(e.getEl('hb-start').style.display, 'none');
+    assert.notEqual(e.getEl('hb-scan-wrap').style.display, '');
+    /* Réponse tardive de l'import du tableau 1 : ignorée. */
+    e.importResolvers.shift()({created: 1, skipped: 0});
+    await flush();
+    assert.equal(e.getEl('hb-start-open').style.display, 'none');
+    e.adminDataResolvers.shift()({tiles: [], rooms: [], board: {id: 2}});
+    await flush();
+    assert.equal(e.getEl('hb-start-open').style.display, 'none');
+    assert.equal(e.getEl('hb-start').style.display, '');
+    /* Le nouveau tableau repart sur son propre scan, sans l'ancienne sélection. */
+    e.getEl('hb-start-btn').dispatch('click', {});
+    assert.equal(e.scanResolvers.length, 1);
+    e.scanResolvers.shift()([{cmd_id: 77, gt: 'LIGHT_STATE', kind: 'light', label: 'Nouveau', room: 'Bureau'}]);
+    await flush();
+    assert.match(e.getEl('hb-start-summary').textContent, /Bureau : Nouveau/);
+    assert.doesNotMatch(e.getEl('hb-start-summary').textContent, /Salon/);
+});
+
+test('départ : un scan rapide tardif est ignoré après changement de tableau', async () => {
+    const e = await startFixture();
+    assert.equal(e.scanResolvers.length, 1);
+    e.hold('adminData');
+    e.window.printEqLogic({id: 2});
+    await flush();
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    assert.equal(e.getEl('hb-start-summary').textContent, '');
+    assert.notEqual(e.getEl('hb-scan-wrap').style.display, '');
+    assert.equal(e.getEl('hb-start').style.display, 'none');
+    e.adminDataResolvers.shift()({tiles: [], rooms: [], board: {id: 2}});
+    await flush();
+    assert.equal(e.getEl('hb-start-summary').textContent, '');
+    assert.equal(e.getEl('hb-start').style.display, '');
+});
+
+test('départ : une relecture tardive ne montre pas le lien sur le nouveau tableau', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    e.hold('adminData');
+    e.getEl('hb-do-import').dispatch('click', {});
+    e.importResolvers.shift()({created: 1, skipped: 0});
+    await flush();
+    /* Relecture du tableau 1 en vol, puis passage au tableau 2. */
+    assert.equal(e.adminDataResolvers.length, 1);
+    e.window.printEqLogic({id: 2});
+    await flush();
+    assert.equal(e.adminDataResolvers.length, 2);
+    const link = e.getEl('hb-start-open');
+    link.setAttribute = (k, v) => { link[k] = v; };
+    e.adminDataResolvers.shift()({tiles: [{id: 12}], rooms: [], board: {id: 1}});
+    await flush();
+    assert.equal(link.style.display, 'none');
+    assert.equal(link.href, undefined);
+    assert.equal(e.getEl('hb-start').style.display, 'none');
+    e.adminDataResolvers.shift()({tiles: [], rooms: [], board: {id: 2}});
+    await flush();
+    assert.equal(link.style.display, 'none');
+    assert.equal(e.getEl('hb-start').style.display, '');
 });

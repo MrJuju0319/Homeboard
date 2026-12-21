@@ -506,6 +506,7 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 								</label>
 							</div>
 						</div>
+						<a id="hb-start-open" class="btn btn-success" style="display:none;min-height:44px" target="_blank" rel="noopener">{{Ouvrir mon tableau}}</a>
 						<div id="hb-scan-wrap" style="display:none;margin-top:10px">
 							<p id="hb-start-summary" role="status" style="white-space:pre-line;overflow-wrap:anywhere"></p>
 							<details id="hb-start-details" open>

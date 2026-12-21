@@ -617,8 +617,13 @@
 	var scanPending = false;
 	var importBtn = document.getElementById('hb-do-import');
 	var starterMode = false;
+	var importing = false, starterDone = 0;
 	function runScan(quick) {
-		if (!alive || !HB.eqId || !scanBtn || scanPending) { return; }
+		if (!alive || !HB.eqId || !scanBtn || scanPending || (importing && starterMode)) { return; }
+		importing = false;
+		starterDone = 0;
+		var openStart = document.getElementById('hb-start-open');
+		if (openStart) { openStart.style.display = 'none'; }
 		starterMode = quick;
 		document.getElementById('hb-scan-wrap').style.display = 'none';
 		if (quick) {
@@ -745,7 +750,7 @@
 		listen(importBtn, 'click', function () {
 			/* Pendant un scan, le modèle affiché est invalidé : aucune
 			   importation de l'ancien modèle ne doit partir. */
-			if (!alive || scanPending) { return; }
+			if (!alive || scanPending || importing) { return; }
 			/* Tout ce qui est coché dans le modèle est importé, même si le
 			   filtre de pièce masque certaines lignes. */
 			var rows = [];
@@ -763,18 +768,25 @@
 				});
 			});
 			if (!rows.length) { ko({ message: '{{Aucune tuile sélectionnée}}' }); return; }
+			if (rows.length > 500) { ko({message: '{{Sélectionne 500 tuiles maximum.}}'}); return; }
+			importing = true;
+			importBtn.disabled = true;
+			var quickImport = starterMode;
 			var board = HB.eqId, gen = ++importGen;
 			function current() { return alive && gen === importGen && board === HB.eqId; }
 			call('import', { rows: JSON.stringify(rows) }).then(function (res) {
 				/* L'import a pu se terminer après un changement de tableau ou
 				   un nouveau scan : ne pas effacer le modèle courant. */
 				if (!current()) { return; }
+				starterDone = quickImport && Number(res.created) > 0 ? board : 0;
 				ok(res.created + ' {{tuile(s) importée(s)}}' + (res.skipped ? ', ' + res.skipped + ' {{déjà présente(s)}}' : ''));
 				document.getElementById('hb-scan-wrap').style.display = 'none';
 				SCAN = [];
 				return loadTiles();
 			}).catch(function (e) {
 				if (current()) { ko(e); }
+			}).then(function () {
+				if (current()) { importing = false; importBtn.disabled = false; }
 			});
 		});
 	}
@@ -826,6 +838,15 @@
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
 			if (d.board) { paintBoardUrl(d.board); }
+			/* Le lien d'ouverture n'apparaît qu'après un import créateur
+			   confirmé par la relecture du même tableau, désormais non vide. */
+			var openStart = document.getElementById('hb-start-open');
+			if (openStart) {
+				var ready = starterDone > 0 && starterDone === HB.eqId && d.board &&
+					Number(d.board.id) === HB.eqId && HB.tiles.length > 0;
+				if (ready) { openStart.setAttribute('href', CFG.pwaBase + '?b=' + HB.eqId); }
+				openStart.style.display = ready ? '' : 'none';
+			}
 			/* Un import peut créer des pièces : les listes déroulantes doivent
 			   les voir. */
 			if (hadRooms !== HB.rooms.length) { refreshRoomSelects(); }
@@ -868,6 +889,11 @@
 		scanPending = false;
 		if (scanBtn) { scanBtn.disabled = false; }
 		if (importBtn) { importBtn.disabled = false; }
+		starterMode = false;
+		importing = false;
+		starterDone = 0;
+		var startOpen = document.getElementById('hb-start-open');
+		if (startOpen) { startOpen.style.display = 'none'; }
 		HB.eqId = Number(id) || 0;
 		var startBox = document.getElementById('hb-start');
 		if (startBox) { startBox.style.display = 'none'; }
