@@ -588,51 +588,68 @@
 	var scanBtn = document.getElementById('hb-scan');
 	var scanPending = false;
 	var importBtn = document.getElementById('hb-do-import');
-	if (scanBtn) {
-		listen(scanBtn, 'click', function () {
-			if (!alive) { return; }
-			scanBtn.disabled = true;
-			if (importBtn) { importBtn.disabled = true; }
-			scanPending = true;
-			scanGen++;
-			/* Un nouveau scan remplace le modèle : un import encore en
-			   vol ne doit plus pouvoir l'effacer à son retour, et l'ancien
-			   modèle devient inimportable pendant toute la durée du scan. */
-			importGen++;
-			SCAN = [];
-			var gen = scanGen, board = HB.eqId;
-			function current() { return alive && gen === scanGen && board === HB.eqId; }
-			call('scan').then(function (rows) {
-				/* Réponse d'un scan précédent (changement de tableau, second
-				   clic) : ignorée au lieu d'écraser SCAN. */
-				if (!current()) { return; }
-				/* Modèle unique : coche, libellé et type vivent dans SCAN, pas
-				   seulement dans le DOM — un changement de filtre reconstruit le
-				   tableau sans perdre les choix déjà faits. */
-				SCAN = (rows || []).map(function (r) {
-					return {
-						eq_id: r.eq_id, eq_name: r.eq_name, cmd_id: r.cmd_id, cmd_name: r.cmd_name,
-						object: r.object, room: r.room, room_id: r.room_id || 0, room_icon: r.room_icon, gt: r.gt, unit: r.unit,
-						icon: r.icon, historized: r.historized, already: !!r.already,
-						kind: r.kind || 'auto', label: r.label || r.cmd_name,
-						selected: !r.already
-					};
-				});
-				document.getElementById('hb-scan-wrap').style.display = '';
-				renderScan();
-			}).catch(function (e) {
-				if (current()) { ko(e); }
-			}).then(function () {
-				if (current()) {
-					scanBtn.disabled = false;
-					if (importBtn) { importBtn.disabled = false; }
-					scanPending = false;
-				}
+	var starterMode = false;
+	function runScan(quick) {
+		if (!alive || !HB.eqId || !scanBtn || scanPending) { return; }
+		starterMode = quick;
+		document.getElementById('hb-scan-wrap').style.display = 'none';
+		if (quick) {
+			document.getElementById('hb-filter-room').value = '*';
+			document.getElementById('hb-hide-imported').checked = true;
+		}
+		scanBtn.disabled = true;
+		if (importBtn) { importBtn.disabled = true; }
+		scanPending = true;
+		scanGen++;
+		/* Un nouveau scan remplace le modèle : un import encore en
+		   vol ne doit plus pouvoir l'effacer à son retour, et l'ancien
+		   modèle devient inimportable pendant toute la durée du scan. */
+		importGen++;
+		SCAN = [];
+		var gen = scanGen, board = HB.eqId;
+		function current() { return alive && gen === scanGen && board === HB.eqId; }
+		call('scan').then(function (rows) {
+			/* Réponse d'un scan précédent (changement de tableau, second
+			   clic) : ignorée au lieu d'écraser SCAN. */
+			if (!current()) { return; }
+			/* Modèle unique : coche, libellé et type vivent dans SCAN, pas
+			   seulement dans le DOM — un changement de filtre reconstruit le
+			   tableau sans perdre les choix déjà faits. */
+			var picks = quick ? starterIds(rows || []) : null;
+			SCAN = (rows || []).map(function (r, i) {
+				return {
+					eq_id: r.eq_id, eq_name: r.eq_name, cmd_id: r.cmd_id, cmd_name: r.cmd_name,
+					object: r.object, room: r.room, room_id: r.room_id || 0, room_icon: r.room_icon, gt: r.gt, unit: r.unit,
+					icon: r.icon, historized: r.historized, already: !!r.already,
+					kind: r.kind || 'auto', label: r.label || r.cmd_name,
+					selected: quick ? picks.has(i) : !r.already
+				};
 			});
+			document.getElementById('hb-scan-wrap').style.display = '';
+			renderScan();
+		}).catch(function (e) {
+			if (current()) { ko(e); }
+		}).then(function () {
+			if (current()) {
+				scanBtn.disabled = false;
+				if (importBtn) { importBtn.disabled = false; }
+				scanPending = false;
+			}
 		});
 	}
+	if (scanBtn) { listen(scanBtn, 'click', function () { runScan(false); }); }
 	var filterRoom = document.getElementById('hb-filter-room');
 	if (filterRoom) { listen(filterRoom, 'change', renderScan); }
+	/* Raccourci du premier tableau : ouvre l'onglet Import et ne lance le
+	   scan que si aucun modèle n'existe déjà. Un scan manuel préexistant
+	   reste donc tel quel, avec sa sélection et son résumé muet. */
+	listen(document.getElementById('hb-start-btn'), 'click', function () {
+		if (!alive || !HB.eqId || HB.tiles.length || scanPending) { return; }
+		var tab = document.querySelector('a[href="#hb-import-tab"]');
+		if (!tab) { return; }
+		tab.click();
+		if (!SCAN.length) { runScan(true); }
+	});
 	var hideImported = document.getElementById('hb-hide-imported');
 	if (hideImported) { listen(hideImported, 'change', renderScan); }
 

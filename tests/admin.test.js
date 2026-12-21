@@ -597,3 +597,88 @@ test('départ : un adminData tardif ne réactive pas le raccourci du nouveau tab
     assert.equal(box.style.display, '');
     assert.equal(e.calls.some(x => x.action === 'scan'), false);
 });
+
+function installImportTab(e) {
+    const tab = element('tab');
+    tab.click = () => { e.opened = true; };
+    const query = e.document.querySelector.bind(e.document);
+    e.document.querySelector = s => s === 'a[href="#hb-import-tab"]' ? tab : query(s);
+    return tab;
+}
+
+async function startFixture() {
+    const e = makeEnv();
+    e.load({eqId: 1});
+    await flush();
+    installImportTab(e);
+    e.getEl('hb-start-btn').dispatch('click', {});
+    return e;
+}
+
+const startRows = [
+    {cmd_id: 12, gt: 'LIGHT_STATE', kind: 'light', label: 'Lampe', room: 'Salon'},
+    {cmd_id: 13, gt: 'ENERGY_STATE', kind: 'switch', label: 'Prise', room: 'Salon'}
+];
+
+test('départ : analyse seule puis import limité à la proposition', async () => {
+    const e = await startFixture();
+    assert.equal(e.opened, true);
+    assert.equal(e.scanResolvers.length, 1);
+    assert.equal(e.calls.filter(x => x.action === 'scan').length, 1);
+    assert.equal(e.calls.some(x => ['import', 'exec', 'saveTile', 'saveTiles'].includes(x.action)), false);
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    assert.equal(e.calls.some(x => ['import', 'exec', 'saveTile', 'saveTiles'].includes(x.action)), false);
+    e.getEl('hb-do-import').dispatch('click', {});
+    const req = e.calls.find(x => x.action === 'import');
+    assert.equal(req.b, '1');
+    assert.deepEqual(JSON.parse(req.params.rows).map(r => r.cmd_id), [12]);
+    e.importResolvers.shift()({created: 1, skipped: 0});
+    await flush();
+});
+
+test('départ : un second clic sur le raccourci ne relance pas de scan', async () => {
+    const e = await startFixture();
+    e.getEl('hb-start-btn').dispatch('click', {});
+    await flush();
+    assert.equal(e.calls.filter(x => x.action === 'scan').length, 1);
+    assert.equal(e.scanResolvers.length, 1);
+    e.scanResolvers.shift()(startRows);
+    await flush();
+});
+
+test('départ : un scan manuel préexistant n’est pas écrasé par le raccourci', async () => {
+    const e = makeEnv();
+    e.load({eqId: 1});
+    await flush();
+    e.getEl('hb-filter-room').value = '*';
+    e.getEl('hb-scan').dispatch('click', {});
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    installImportTab(e);
+    e.getEl('hb-start-btn').dispatch('click', {});
+    await flush();
+    assert.equal(e.opened, true);
+    assert.equal(e.calls.filter(x => x.action === 'scan').length, 1);
+    assert.equal(e.getEl('hb-start-summary').textContent, '');
+    e.getEl('hb-do-import').dispatch('click', {});
+    const req = e.calls.find(x => x.action === 'import');
+    assert.deepEqual(JSON.parse(req.params.rows).map(r => r.cmd_id), [12, 13]);
+    e.importResolvers.shift()({created: 2, skipped: 0});
+    await flush();
+});
+
+test('départ : le raccourci ne lance rien sur un tableau déjà rempli', async () => {
+    const e = makeEnv();
+    e.setTiles([{
+        id: 5, room_id: 0, label: 'Déjà là', kind: 'light', icon: '', size: 'normal',
+        isFavorite: 0, pos: 0, eq_name: 'E', cmd_name: 'C', generic_type: '', state: '', unite: ''
+    }]);
+    e.load({eqId: 1});
+    await flush();
+    assert.equal(e.getEl('hb-start').style.display, 'none');
+    e.getEl('hb-start-btn').dispatch('click', {});
+    await flush();
+    assert.equal(e.calls.some(x => x.action === 'scan'), false);
+    assert.equal(e.opened, undefined);
+});
