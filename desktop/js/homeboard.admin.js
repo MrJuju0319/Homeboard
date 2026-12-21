@@ -564,6 +564,27 @@
 		updateScanCount();
 	}
 
+	/* Indices des lignes proposées par défaut sur un tableau vide : une
+	   commande principale par appareil, dans une pièce nommée, avec un type
+	   déduit sans ambiguïté. Le reste demeure accessible, décoché, dans le
+	   détail. Les indices évitent de cocher deux lignes pour un même cmd_id. */
+	function starterIds(rows) {
+		var types = new Map([['LIGHT_STATE', 'light'], ['FLAP_STATE', 'shutter'],
+			['THERMOSTAT_TEMPERATURE', 'thermostat'], ['TEMPERATURE', 'sensor'],
+			['HUMIDITY', 'sensor']]);
+		var seen = new Set(), selected = new Set();
+		(rows || []).forEach(function (r, i) {
+			var id = Number(r && r.cmd_id);
+			var room = String((r && (r.room || r.object)) || '').trim();
+			if (!r || r.already || !room || room === 'Autres' || !Number.isSafeInteger(id) || id < 1 ||
+				!r.kind || types.get(String(r.gt || '').toUpperCase()) !== r.kind ||
+				seen.has(id) || selected.size >= 500) { return; }
+			seen.add(id);
+			selected.add(i);
+		});
+		return selected;
+	}
+
 	var scanBtn = document.getElementById('hb-scan');
 	var scanPending = false;
 	var importBtn = document.getElementById('hb-do-import');

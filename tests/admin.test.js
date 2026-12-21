@@ -530,3 +530,31 @@ test('sauvegarde sans saisie concurrente recharge toujours le même tableau', as
     assert.equal(env.getEl('hb-cmd-picked').innerHTML, '');
     assert.equal(env.calls.filter(c => c.action === 'adminData' && c.b === '1').length, adminBefore + 1);
 });
+
+/* ---------------- Mon premier tableau ---------------- */
+
+test('départ : proposition prudente, tri stable et dédoublonnage', () => {
+    const ctx = {};
+    vm.runInNewContext(section('function starterIds(', 'var scanBtn ='), ctx);
+    const base = {room: 'Salon', gt: 'LIGHT_STATE', kind: 'light', cmd_id: 1};
+    const rows = [base, base, {...base, cmd_id: 2, already: true},
+        {...base, cmd_id: 3, room: 'Autres'}, {...base, cmd_id: 4, gt: 'PRESENCE', kind: 'switch'},
+        {...base, cmd_id: 5, gt: 'TEMPERATURE', kind: 'sensor'},
+        {...base, cmd_id: 6, gt: 'ENERGY_STATE', kind: 'switch'},
+        {...base, cmd_id: 7, gt: 'LIGHT_STATE', kind: 'switch'},
+        {...base, cmd_id: 8, gt: 'FLAP_STATE', kind: 'shutter'},
+        {...base, cmd_id: 9, gt: 'THERMOSTAT_TEMPERATURE', kind: 'thermostat'},
+        {...base, cmd_id: 10, gt: 'HUMIDITY', kind: 'sensor'},
+        {...base, cmd_id: 11, gt: 'OPENING', kind: 'switch'},
+        {...base, cmd_id: 12, room: ' Autres '},
+        {...base, cmd_id: 13, room: '', object: 'Cuisine'},
+        {...base, cmd_id: 0}, {...base, cmd_id: -3}, {...base, cmd_id: 'x'},
+        {...base, cmd_id: 12.5}, {...base, cmd_id: 18, kind: ''},
+        {...base, cmd_id: 19, gt: 'light_state'}];
+    assert.deepEqual([...ctx.starterIds(rows)], [0, 5, 8, 9, 10, 13, 19]);
+    const many = Array.from({length: 501}, (_, i) => ({...base, cmd_id: i + 1}));
+    const picked = ctx.starterIds(many);
+    assert.equal(picked.size, 500);
+    assert.equal(Math.min(...picked), 0);
+    assert.equal(Math.max(...picked), 499);
+});
