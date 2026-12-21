@@ -195,6 +195,11 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 		<div class="tab-content">
 			<div role="tabpanel" class="tab-pane active" id="eqlogictab">
 				<form class="form-horizontal">
+					<fieldset id="hb-start" style="display:none">
+						<legend>{{Premier tableau}}</legend>
+						<p>{{Homeboard propose des tuiles par pièce. Rien ne sera ajouté avant ta confirmation.}}</p>
+						<button type="button" class="btn btn-primary" id="hb-start-btn" style="min-height:44px">{{Préparer mon tableau}}</button>
+					</fieldset>
 					<fieldset>
 						<legend><i class="fas fa-wrench"></i> {{Paramètres généraux}}</legend>
 						<div class="form-group">

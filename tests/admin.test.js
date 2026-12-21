@@ -558,3 +558,42 @@ test('départ : proposition prudente, tri stable et dédoublonnage', () => {
     assert.equal(Math.min(...picked), 0);
     assert.equal(Math.max(...picked), 499);
 });
+
+test('départ : raccourci réservé au tableau enregistré vide', async () => {
+    const e = makeEnv();
+    e.load({eqId: 1});
+    await flush();
+    const box = e.getEl('hb-start');
+    assert.equal(box.style.display, '');
+    assert.equal(e.calls.some(x => x.action === 'scan'), false);
+    e.hold('adminData');
+    e.window.printEqLogic({id: 2});
+    assert.equal(box.style.display, 'none');
+    e.adminDataResolvers.shift()({tiles: [{id: 7, kind: 'sensor', label: 'Test'}], rooms: []});
+    await flush();
+    assert.equal(box.style.display, 'none');
+    e.window.printEqLogic({id: 0});
+    assert.equal(box.style.display, 'none');
+    const php = require('node:fs').readFileSync('desktop/php/homeboard.php', 'utf8');
+    assert.match(php, /<fieldset id="hb-start" style="display:none">/);
+    assert.match(php, /id="hb-start-btn"[^>]*min-height:44px/);
+    assert.match(php, /Préparer mon tableau/);
+});
+
+test('départ : un adminData tardif ne réactive pas le raccourci du nouveau tableau', async () => {
+    const e = makeEnv();
+    e.hold('adminData');
+    e.load({eqId: 1});
+    await flush();
+    const box = e.getEl('hb-start');
+    e.window.printEqLogic({id: 2});
+    assert.equal(box.style.display, 'none');
+    /* Réponse du tableau 1 arrivée après le passage au tableau 2. */
+    e.adminDataResolvers.shift()({tiles: [], rooms: []});
+    await flush();
+    assert.equal(box.style.display, 'none');
+    e.adminDataResolvers.shift()({tiles: [], rooms: []});
+    await flush();
+    assert.equal(box.style.display, '');
+    assert.equal(e.calls.some(x => x.action === 'scan'), false);
+});

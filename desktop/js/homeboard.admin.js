@@ -753,6 +753,12 @@
 			   pas rétablir l'ancienne référence des champs. */
 			if (saved !== savedGen) { return; }
 			HB.tiles = d.tiles || [];
+			/* Proposition de démarrage : uniquement pour un tableau
+			   enregistré dont la lecture serveur confirme qu'il est vide. */
+			var startBox = document.getElementById('hb-start');
+			if (startBox) {
+				startBox.style.display = HB.eqId && Array.isArray(d.tiles) && !d.tiles.length ? '' : 'none';
+			}
 			var hadRooms = HB.rooms.length;
 			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
 			if (d.board) { paintBoardUrl(d.board); }
@@ -799,6 +805,8 @@
 		if (scanBtn) { scanBtn.disabled = false; }
 		if (importBtn) { importBtn.disabled = false; }
 		HB.eqId = Number(id) || 0;
+		var startBox = document.getElementById('hb-start');
+		if (startBox) { startBox.style.display = 'none'; }
 		/* Contexte neuf : ni sélection de commande, ni scan du tableau précédent. */
 		HB.picked = null;
 		if (pickedEl) { pickedEl.style.display = 'none'; pickedEl.innerHTML = ''; }
