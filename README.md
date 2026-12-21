@@ -57,18 +57,23 @@ aucun build : PHP + JS natif.
 1. Copier le dossier `homeboard/` dans `/var/www/html/plugins/`, propriétaire
    `www-data:www-data`.
 2. Plugins → Gestion des plugins → Homeboard → **Activer**.
-3. Créer un tableau (Gestion → Mes tableaux de bord → Ajouter), puis ouvrir sa
-   page et l'onglet **Import** : « Analyser » liste une tuile par appareil avec
-   le type déjà deviné. Décochez ce que vous ne voulez pas, changez le **type de
-   tuile** ou le libellé ligne par ligne, puis « Importer la sélection » : les
-   pièces manquantes sont créées automatiquement (icône déduite du nom).
+3. Dans **Gestion → Mes tableaux de bord → Ajouter**, nommez et enregistrez
+   votre tableau. S’il est vide, cliquez sur **Préparer mon tableau**.
+   Homeboard propose par pièce les éclairages, volets, thermostats et sondes
+   de température ou d’humidité reconnus. Dépliez le détail pour ajuster les
+   libellés, les types et la sélection, notamment les appareils sans pièce.
+   **Importer** ajoute les tuiles cochées, même hors filtre, et crée les pièces
+   manquantes sans déclencher les appareils. Cliquez sur **Ouvrir mon tableau**
+   pour afficher le résultat. Par la suite, utilisez **Import** pour relancer
+   l’analyse complète ou **Tuiles** pour ajouter une commande non détectée.
 4. Ajuster ensuite dans **Tuiles** et **Pièces** (ordre, taille, favori, icône,
    type de chaque commande).
 
 ## Application mobile
 
-- Ouvrir `plugins/homeboard/pwa/index.php` sur le téléphone, puis « Ajouter à
-  l'écran d'accueil » (Safari iOS / Chrome Android) : plein écran, sans barre
+- Sur le téléphone, ouvrir en HTTPS l’adresse indiquée dans **Équipement →
+  Adresse du tableau** en conservant le paramètre `?b=`. Se connecter à Jeedom,
+  puis « Ajouter à l’écran d’accueil » (Safari iOS / Chrome Android) : plein écran, sans barre
   d'adresse. Le service worker met les assets en cache ; les valeurs restent
   temps réel via l'API Jeedom (session obligatoire, donc sur le LAN ou via le
   VPN / le reverse proxy).
