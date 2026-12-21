@@ -533,6 +533,33 @@
 	var scanGen = 0;
 	var importGen = 0;
 
+	function starterSummary() {
+		var out = document.getElementById('hb-start-summary');
+		if (!out) { return; }
+		out.textContent = '';
+		if (!starterMode) { return; }
+		var rooms = new Map(), available = 0;
+		SCAN.forEach(function (r) {
+			if (r.already) { return; }
+			available++;
+			if (!r.selected) { return; }
+			var name = r.room || r.object || 'Autres';
+			if (!rooms.has(name)) { rooms.set(name, []); }
+			rooms.get(name).push(r.label || r.cmd_name || r.eq_name);
+		});
+		var lines = [];
+		rooms.forEach(function (names, room) { lines.push(room + ' : ' + names.join(', ')); });
+		var n = Array.from(rooms.values()).reduce(function (sum, a) { return sum + a.length; }, 0);
+		if (!n) {
+			out.textContent = available ? '{{Aucune sélection. Coche les tuiles dans le détail.}}' :
+				'{{Rien de nouveau à proposer. Ajoute une commande dans Tuiles.}}';
+			return;
+		}
+		lines.push((available - n) + ' {{non sélectionnée(s). Toutes les pièces sélectionnées seront importées, même filtrées.}}');
+		if (n > 500) { lines.push('{{Limite : 500 tuiles. Réduis la sélection.}}'); }
+		out.textContent = lines.join('\n');
+	}
+
 	function updateScanCount() {
 		var n = 0;
 		SCAN.forEach(function (r) { if (r.selected && !r.already) { n++; } });
@@ -540,6 +567,7 @@
 		if (el) {
 			el.textContent = n + (n > 1 ? ' tuiles sélectionnées' : ' tuile sélectionnée');
 		}
+		starterSummary();
 	}
 
 	function renderScan() {
@@ -625,6 +653,13 @@
 					selected: quick ? picks.has(i) : !r.already
 				};
 			});
+			var detail = document.getElementById('hb-start-details');
+			if (detail) { detail.open = !quick || !picks.size; }
+			var all = document.getElementById('hb-scan-all');
+			if (all) {
+				all.checked = SCAN.some(function (r) { return !r.already; }) &&
+					SCAN.every(function (r) { return r.already || r.selected; });
+			}
 			document.getElementById('hb-scan-wrap').style.display = '';
 			renderScan();
 		}).catch(function (e) {
@@ -639,7 +674,13 @@
 	}
 	if (scanBtn) { listen(scanBtn, 'click', function () { runScan(false); }); }
 	var filterRoom = document.getElementById('hb-filter-room');
-	if (filterRoom) { listen(filterRoom, 'change', renderScan); }
+	if (filterRoom) {
+		listen(filterRoom, 'change', function () {
+			var detail = document.getElementById('hb-start-details');
+			if (detail) { detail.open = true; }
+			renderScan();
+		});
+	}
 	/* Raccourci du premier tableau : ouvre l'onglet Import et ne lance le
 	   scan que si aucun modèle n'existe déjà. Un scan manuel préexistant
 	   reste donc tel quel, avec sa sélection et son résumé muet. */
@@ -651,7 +692,13 @@
 		if (!SCAN.length) { runScan(true); }
 	});
 	var hideImported = document.getElementById('hb-hide-imported');
-	if (hideImported) { listen(hideImported, 'change', renderScan); }
+	if (hideImported) {
+		listen(hideImported, 'change', function () {
+			var detail = document.getElementById('hb-start-details');
+			if (detail) { detail.open = true; }
+			renderScan();
+		});
+	}
 
 	function syncScanRow(tr) {
 		var i = Number(tr.getAttribute('data-i'));
@@ -668,7 +715,7 @@
 	onRoot('input', function (e) {
 		if (e.target.classList && e.target.classList.contains('hb-scan-label')) {
 			var tr = e.target.closest('tr[data-i]');
-			if (tr) { syncScanRow(tr); }
+			if (tr) { syncScanRow(tr); starterSummary(); }
 		}
 	});
 

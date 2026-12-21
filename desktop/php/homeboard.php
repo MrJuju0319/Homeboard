@@ -507,6 +507,10 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 							</div>
 						</div>
 						<div id="hb-scan-wrap" style="display:none;margin-top:10px">
+							<p id="hb-start-summary" role="status" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+							<details id="hb-start-details" open>
+								<summary style="min-height:44px;cursor:pointer">{{Vérifier ou modifier les tuiles}}</summary>
+								<div style="overflow-x:auto">
 							<table class="table table-condensed table-bordered" id="hb-scan-table">
 								<thead>
 									<tr>
@@ -520,9 +524,11 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 								</thead>
 								<tbody></tbody>
 							</table>
+								</div>
+							</details>
 							<div class="text-right">
 								<span id="hb-scan-count" class="text-muted"></span>
-								<button type="button" class="btn btn-success" id="hb-do-import">
+								<button type="button" class="btn btn-success" id="hb-do-import" style="min-height:44px">
 									<i class="fas fa-download"></i> {{Importer}}
 								</button>
 							</div>

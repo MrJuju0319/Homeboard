@@ -682,3 +682,104 @@ test('départ : le raccourci ne lance rien sur un tableau déjà rempli', async 
     assert.equal(e.calls.some(x => x.action === 'scan'), false);
     assert.equal(e.opened, undefined);
 });
+
+test('départ : résumé texte, détail replié et retour au scan manuel', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()([{...startRows[0], label: '<b>Lampe</b>'}, startRows[1]]);
+    await flush();
+    const out = e.getEl('hb-start-summary');
+    assert.match(out.textContent, /Salon : <b>Lampe<\/b>/);
+    assert.doesNotMatch(out.textContent, /Prise/);
+    assert.equal(out.innerHTML, '');
+    assert.equal(e.getEl('hb-start-details').open, false);
+    e.getEl('hb-scan').dispatch('click', {});
+    e.scanResolvers.shift()(startRows);
+    await flush();
+    assert.equal(e.getEl('hb-start-details').open, true);
+    assert.equal(out.textContent, '');
+    assert.match(e.getEl('hb-scan-count').textContent, /^2 /);
+});
+
+test('départ : aucune suggestion explique la suite', async () => {
+    const e = await startFixture();
+    e.scanResolvers.shift()([]);
+    await flush();
+    assert.match(e.getEl('hb-start-summary').textContent, /Tuiles/);
+    assert.equal(e.getEl('hb-start-details').open, true);
+});
+
+test('départ : résumé par pièce actualisé avec saisie, coche et filtre', async () => {
+    const e = await startFixture();
+    const rows = [...startRows,
+        {cmd_id: 14, gt: 'FLAP_STATE', kind: 'shutter', label: 'Store', room: 'Cuisine'}];
+    e.scanResolvers.shift()(rows);
+    await flush();
+    const out = e.getEl('hb-start-summary');
+    const detail = e.getEl('hb-start-details');
+    assert.match(out.textContent, /Salon : Lampe/);
+    assert.match(out.textContent, /Cuisine : Store/);
+    assert.match(out.textContent, /1 \{\{non sélectionnée/);
+    assert.equal(detail.open, false);
+    e.getEl('hb-hide-imported').dispatch('change', {});
+    assert.equal(detail.open, true);
+    const cb = {checked: true}, label = {value: 'Lampe'}, kind = {value: 'light'};
+    const tr = {
+        getAttribute: a => a === 'data-i' ? '0' : null,
+        querySelector: s => s === '.hb-scan-x' ? cb : (s === '.hb-scan-label' ? label : (s === '.hb-scan-kind' ? kind : null))
+    };
+    label.value = 'Lampe 2';
+    e.fire('input', {target: {classList: {contains: c => c === 'hb-scan-label'},
+        closest: s => s === 'tr[data-i]' ? tr : null}});
+    assert.match(out.textContent, /Salon : Lampe 2/);
+    /* Décocher la lampe : le résumé et le compteur suivent le modèle. */
+    cb.checked = false;
+    e.fire('change', {target: {classList: {contains: c => c === 'hb-scan-x'},
+        closest: s => s === 'tr[data-i]' ? tr : null}});
+    assert.doesNotMatch(out.textContent, /Salon :/);
+    assert.match(out.textContent, /Cuisine : Store/);
+    assert.match(out.textContent, /2 \{\{non sélectionnée/);
+    assert.match(e.getEl('hb-scan-count').textContent, /^1 /);
+    cb.checked = true;
+    e.fire('change', {target: {classList: {contains: c => c === 'hb-scan-x'},
+        closest: s => s === 'tr[data-i]' ? tr : null}});
+    assert.match(out.textContent, /Salon : Lampe 2/);
+    /* Le filtre de pièce ouvre le détail mais n'efface pas la sélection
+       des autres pièces : l'avertissement le rappelle. */
+    e.getEl('hb-filter-room').value = 'Cuisine';
+    e.getEl('hb-filter-room').dispatch('change', {});
+    assert.equal(detail.open, true);
+    assert.match(out.textContent, /Salon : Lampe 2/);
+    assert.match(out.textContent, /même filtrées/);
+    assert.match(e.getEl('hb-scan-count').textContent, /^2 /);
+    e.getEl('hb-filter-room').value = '*';
+    e.getEl('hb-filter-room').dispatch('change', {});
+    /* Une commande exclue de la proposition reste accessible et cochable. */
+    const cb2 = {checked: true}, label2 = {value: 'Prise'}, kind2 = {value: 'switch'};
+    const tr2 = {
+        getAttribute: a => a === 'data-i' ? '1' : null,
+        querySelector: s => s === '.hb-scan-x' ? cb2 : (s === '.hb-scan-label' ? label2 : (s === '.hb-scan-kind' ? kind2 : null))
+    };
+    e.fire('change', {target: {classList: {contains: c => c === 'hb-scan-x'},
+        closest: s => s === 'tr[data-i]' ? tr2 : null}});
+    assert.match(out.textContent, /Salon : Lampe 2, Prise/);
+    assert.match(out.textContent, /0 \{\{non sélectionnée/);
+    assert.match(e.getEl('hb-scan-count').textContent, /^3 /);
+});
+
+test('départ : gabarit du résumé, du détail et du lien de confirmation', () => {
+    const php = require('node:fs').readFileSync('desktop/php/homeboard.php', 'utf8');
+    assert.match(php, /<p id="hb-start-summary" role="status"/);
+    assert.match(php, /<details id="hb-start-details" open>/);
+    assert.match(php, /<summary[^>]*min-height:44px[^>]*>\{\{Vérifier ou modifier les tuiles\}\}<\/summary>/);
+    assert.match(php, /<div style="overflow-x:auto">/);
+    assert.match(php, /id="hb-do-import"[^>]*min-height:44px|min-height:44px[^>]*id="hb-do-import"/);
+    const wrap = php.indexOf('<div id="hb-scan-wrap"');
+    const summary = php.indexOf('id="hb-start-summary"');
+    const details = php.indexOf('id="hb-start-details"');
+    const table = php.indexOf('id="hb-scan-table"');
+    const close = php.indexOf('</details>', details);
+    const importBtn = php.indexOf('id="hb-do-import"');
+    assert.ok(wrap < summary && summary < details);
+    assert.ok(details < table && table < close);
+    assert.ok(close < importBtn);
+});
