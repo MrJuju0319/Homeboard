@@ -656,6 +656,7 @@ test('départ : un scan manuel préexistant n’est pas écrasé par le raccourc
     e.scanResolvers.shift()(startRows);
     await flush();
     installImportTab(e);
+    assert.match(e.getEl('hb-start-btn').textContent, /Reprendre la sélection manuelle/);
     e.getEl('hb-start-btn').dispatch('click', {});
     await flush();
     assert.equal(e.opened, true);

@@ -618,6 +618,12 @@
 	var importBtn = document.getElementById('hb-do-import');
 	var starterMode = false;
 	var importing = false, starterDone = 0;
+	function paintStartButton() {
+		var button = document.getElementById('hb-start-btn');
+		if (!button) { return; }
+		button.textContent = SCAN.length && !starterMode ?
+			'{{Reprendre la sélection manuelle}}' : '{{Préparer mon tableau}}';
+	}
 	function runScan(quick) {
 		if (!alive || !HB.eqId || !scanBtn || scanPending || (importing && starterMode)) { return; }
 		importing = false;
@@ -639,6 +645,7 @@
 		   modèle devient inimportable pendant toute la durée du scan. */
 		importGen++;
 		SCAN = [];
+		paintStartButton();
 		var gen = scanGen, board = HB.eqId;
 		function current() { return alive && gen === scanGen && board === HB.eqId; }
 		call('scan').then(function (rows) {
@@ -658,6 +665,7 @@
 					selected: quick ? picks.has(i) : !r.already
 				};
 			});
+			paintStartButton();
 			var detail = document.getElementById('hb-start-details');
 			if (detail) { detail.open = !quick || !picks.size; }
 			var all = document.getElementById('hb-scan-all');
@@ -782,6 +790,7 @@
 				ok(res.created + ' {{tuile(s) importée(s)}}' + (res.skipped ? ', ' + res.skipped + ' {{déjà présente(s)}}' : ''));
 				document.getElementById('hb-scan-wrap').style.display = 'none';
 				SCAN = [];
+				paintStartButton();
 				return loadTiles();
 			}).catch(function (e) {
 				if (current()) { ko(e); }
@@ -901,6 +910,7 @@
 		HB.picked = null;
 		if (pickedEl) { pickedEl.style.display = 'none'; pickedEl.innerHTML = ''; }
 		SCAN = [];
+		paintStartButton();
 		var sw = document.getElementById('hb-scan-wrap');
 		if (sw) { sw.style.display = 'none'; }
 		document.getElementById('hb-tiles-body').style.display = HB.eqId ? '' : 'none';
