@@ -197,7 +197,7 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 				<form class="form-horizontal">
 					<fieldset id="hb-start" style="display:none">
 						<legend>{{Premier tableau}}</legend>
-						<p>{{Homeboard propose des tuiles par pièce. Rien ne sera ajouté avant ta confirmation.}}</p>
+						<p>{{Vérifie les tuiles sélectionnées avant de les importer. Rien ne sera ajouté sans ta confirmation.}}</p>
 						<button type="button" class="btn btn-primary" id="hb-start-btn" style="min-height:44px">{{Préparer mon tableau}}</button>
 					</fieldset>
 					<fieldset>
