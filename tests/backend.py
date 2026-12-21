@@ -1394,6 +1394,15 @@ if (array_search('lock', DB::$events, true) > array_search('injected:7', DB::$ev
     fwrite(STDERR, "import concurrent: doublons relus avant le verrou (" . json_encode(DB::$events) . ")\n"); exit(3);
 }
 
+/* La proposition de départ a été préparée avant l'import concurrent. */
+$before = DB::$tiles;
+try {
+    homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => 'M8', 'room' => 'Salon', 'room_id' => 1))), true);
+    fwrite(STDERR, "assistant : tableau déjà rempli accepté\n"); exit(6);
+} catch (homeboardException $e) {
+    if (strpos($e->getMessage(), 'déjà configuré') === false || DB::$tiles !== $before) { throw $e; }
+}
+
 /* Import suivant : la commande 8 est créée normalement. */
 DB::$injectOnLock = false;
 $r2 = homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => 'M8', 'room' => 'Salon', 'room_id' => 1))));
@@ -1405,6 +1414,9 @@ $r3 = homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => '
 if ((int) $r3['created'] !== 0 || (int) $r3['skipped'] !== 1) {
     fwrite(STDERR, "import rejoué non ignoré: " . json_encode($r3) . "\n"); exit(5);
 }
+DB::$tiles = array();
+$first = homeboard::importTiles(json_encode(array(array('cmd_id' => 8, 'label' => 'M8', 'room' => 'Salon', 'room_id' => 1))), true);
+if ($first['created'] !== 1 || count(DB::$tiles) !== 1) { exit(7); }
 echo "P2 import OK\n";
 """
 

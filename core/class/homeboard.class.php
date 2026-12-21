@@ -3129,7 +3129,7 @@ class homeboard extends eqLogic {
 		return $out;
 	}
 
-	public static function importTiles($_rows) {
+	public static function importTiles($_rows, $_starter = false) {
 		self::assertBoardWritable('import');
 		$rows = json_decode($_rows, true);
 		if (!is_array($rows)) {
@@ -3162,6 +3162,10 @@ class homeboard extends eqLogic {
 			$stored = DB::Prepare('SELECT cmd_id FROM homeboard_tile WHERE eq_id = ? FOR UPDATE', array($boardId), DB::FETCH_TYPE_ALL);
 			if (!is_array($stored)) {
 				throw new Exception('Homeboard : lecture des tuiles existantes impossible');
+			}
+			/* Une autre session peut avoir rempli le tableau depuis la proposition. */
+			if ($_starter && count($stored) > 0) {
+				throw new homeboardException('Ce tableau est déjà configuré. Actualise la page puis utilise l’onglet Import pour le compléter.');
 			}
 			foreach ($stored as $t) {
 				$existing[(int) $t['cmd_id']] = true;

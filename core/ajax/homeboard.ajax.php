@@ -152,7 +152,7 @@ try {
 			break;
 
 		case 'import':
-			ajax::success(homeboard::importTiles(init('rows', '[]')));
+			ajax::success(homeboard::importTiles(init('rows', '[]'), init('starter', '0') === '1'));
 			break;
 
 		case 'saveSettings':

@@ -631,6 +631,7 @@ test('départ : analyse seule puis import limité à la proposition', async () =
     assert.equal(e.calls.some(x => ['import', 'exec', 'saveTile', 'saveTiles'].includes(x.action)), false);
     e.getEl('hb-do-import').dispatch('click', {});
     const req = e.calls.find(x => x.action === 'import');
+    assert.equal(req.params.starter, '1');
     assert.equal(req.b, '1');
     assert.deepEqual(JSON.parse(req.params.rows).map(r => r.cmd_id), [12]);
     e.importResolvers.shift()({created: 1, skipped: 0});

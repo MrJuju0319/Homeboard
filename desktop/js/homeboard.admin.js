@@ -782,7 +782,7 @@
 			var quickImport = starterMode;
 			var board = HB.eqId, gen = ++importGen;
 			function current() { return alive && gen === importGen && board === HB.eqId; }
-			call('import', { rows: JSON.stringify(rows) }).then(function (res) {
+			call('import', { rows: JSON.stringify(rows), starter: quickImport ? '1' : '0' }).then(function (res) {
 				/* L'import a pu se terminer après un changement de tableau ou
 				   un nouveau scan : ne pas effacer le modèle courant. */
 				if (!current()) { return; }
