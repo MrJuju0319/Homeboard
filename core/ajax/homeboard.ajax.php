@@ -173,12 +173,12 @@ try {
 				'pos' => init('pos', 0),
 				'isVisible' => init('isVisible', 1),
 			));
-			ajax::success(array('id' => $id));
+			ajax::success(array('id' => $id, 'rooms' => homeboard::rooms(true)));
 			break;
 
 		case 'deleteRoom':
 			homeboard::deleteRoom(init('id'));
-			ajax::success();
+			ajax::success(array('rooms' => homeboard::rooms(true)));
 			break;
 
 		case 'saveTile':

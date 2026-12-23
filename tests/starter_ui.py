@@ -172,7 +172,7 @@ STUB_JS = r'''(opts) => {
   /* Bootstrap n'est pas chargé : le clic sur l'onglet Import bascule les
      classes comme le ferait Jeedom, tout en restant observable. */
   document.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest ? e.target.closest('a[href="#hb-import-tab"]') : null;
+    var a = e.target && e.target.closest ? e.target.closest('a[data-toggle="tab"]') : null;
     if (!a) { return; }
     e.preventDefault();
     window.__tabClicks.push(a.getAttribute('href'));
@@ -184,7 +184,7 @@ STUB_JS = r'''(opts) => {
     Array.prototype.forEach.call(document.querySelectorAll('.tab-pane'), function (p) {
       p.classList.remove('active');
     });
-    var pane = document.getElementById('hb-import-tab');
+    var pane = document.querySelector(a.getAttribute('href'));
     if (pane) { pane.classList.add('active'); }
   }, true);
 
@@ -211,6 +211,11 @@ STUB_JS = r'''(opts) => {
     params.forEach(function (v, k) { record[k] = v; });
     window.__calls.push(record);
 
+    if (action === 'saveRoom' || action === 'deleteRoom') {
+      var rooms = [{id:1,name:'Salon'}, {id:2,name:'Cuisine'}];
+      if (action === 'saveRoom') rooms.push(Object.assign({}, record, {id:3}));
+      return json({rooms:rooms,id:3});
+    }
     if (action === 'adminData') {
       var hasTiles = window.__states.prefilled || window.__states.imported;
       return json({
@@ -418,6 +423,23 @@ def check_prefilled(browser, width, height, admin_html):
         assert not page.locator('#hb-start').is_visible(), \
             'fieldset #hb-start visible sur tableau déjà rempli'
         assert page.evaluate("window.__calls.filter(c => c.action === 'scan').length") == 0
+        page.locator('a[href="#hb-rooms-tab"]').click(timeout=1500)
+        assert_touch_target(page, '#hb-add-room', 'ajout')
+        page.click('#hb-add-room')
+        page.fill('#hb-room-name', 'Bureau & jeux')
+        assert_no_overflow(page, 'pièces', width)
+        assert_touch_target(page, '#hb-save-room', 'enregistrement')
+        page.eval_on_selector('#hb-save-room', '(b)=>{b.click(); b.click()}')
+        assert page.evaluate("window.__calls.filter(c=>c.action==='saveRoom').length") == 1
+        for sel in ['#hb-tile-room', '#hb-scene-room', '.hb-t-room']:
+            assert page.locator(sel+' option[value="3"]').first.text_content(timeout=1500) == 'Bureau & jeux'
+        page.click('#hb-rooms [data-edit="3"]')
+        page.fill('#hb-room-name', 'Atelier')
+        page.click('#hb-save-room')
+        page.wait_for_function("document.querySelector('#hb-tile-room option[value=\"3\"]').textContent === 'Atelier'", timeout=1500)
+        page.once('dialog', lambda d: d.accept())
+        page.click('#hb-rooms [data-delete="3"]')
+        page.locator('#hb-tile-room option[value="3"]').wait_for(state='detached', timeout=1500)
         assert not errors, errors
     finally:
         page.close()
@@ -433,8 +455,8 @@ def main():
             for width, height in VIEWPORTS:
                 check_start_flow(browser, width, height, admin_html)
                 print(width, height, 'premier tableau hors ligne OK')
-            check_prefilled(browser, 393, 852, admin_html)
-            print('393 852 tableau déjà rempli : départ masqué OK')
+                check_prefilled(browser, width, height, admin_html)
+                print(width, height, 'tableau rempli et pièces OK')
         finally:
             browser.close()
 

@@ -802,7 +802,88 @@
 
 	/* ---------------- Chargement ---------------- */
 
+	/* Pièces partagées : ne pas recharger les tuiles en cours de saisie. */
+	var roomRevision = 0, roomBusy = false, roomId = null;
+	function roomEl(key) { return document.getElementById('hb-' + key); }
+	function resetRooms() {
+		roomId = null;
+		roomEl('room-editor').style.display = 'none';
+		roomEl('room-panel').style.display = 'none';
+		roomEl('rooms-locked').style.display = HB.eqId ? 'none' : '';
+	}
+	function renderRooms() {
+		roomEl('room-panel').style.display = '';
+		roomEl('add-room').style.display = roomId === null ? '' : 'none';
+		roomEl('add-room').disabled = roomBusy;
+		roomEl('room-editor').disabled = roomBusy;
+		var disabled = roomBusy || roomId !== null ? ' disabled' : '';
+		var btn = ' type="button" class="btn btn-default" style="min-width:44px;min-height:44px"' + disabled;
+		roomEl('rooms').innerHTML = HB.rooms.map(function (r) {
+			return '<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid #8884">' +
+				'<span style="flex:1;overflow-wrap:anywhere;min-width:0">' + Number(r.pos || 0) + ' · ' + esc(r.name) +
+				(Number(r.isVisible) ? '' : ' <small>{{Masquée}}</small>') + '</span>' +
+				'<button' + btn + ' data-edit="' + Number(r.id) + '">{{Modifier}}</button>' +
+				'<button' + btn + ' data-delete="' + Number(r.id) + '" aria-label="{{Supprimer}} ' + esc(r.name) + '"><i class="fas fa-trash"></i></button></div>';
+		}).join('') || '<p>{{Aucune pièce}}</p>';
+	}
+	function editRoom(r) {
+		if (roomBusy || roomId !== null || !HB.eqId) { return; }
+		roomId = r ? Number(r.id) : 0;
+		roomEl('room-title').textContent = r ? '{{Modifier la pièce}}' : '{{Nouvelle pièce}}';
+		roomEl('room-name').value = r ? r.name : '';
+		roomEl('room-icon').innerHTML = ICONS.map(function (i) { return '<option>' + esc(i) + '</option>'; }).join('');
+		roomEl('room-icon').value = r ? r.icon : 'home';
+		roomEl('room-pos').value = r ? r.pos : HB.rooms.reduce(function (n, item) { return Math.max(n, Number(item.pos || 0) + 1); }, 0);
+		roomEl('room-vis').checked = !r || !!Number(r.isVisible);
+		roomEl('room-editor').style.display = '';
+		renderRooms();
+		roomEl('room-name').focus();
+	}
+	function closeRoom() {
+		roomId = null;
+		roomEl('room-editor').style.display = 'none';
+		renderRooms();
+	}
+	function writeRoom(action, data) {
+		if (roomBusy || !HB.eqId) { return; }
+		roomBusy = true;
+		renderRooms();
+		var board = HB.eqId;
+		call(action, data).then(function (result) {
+			if (!alive || !HB.eqId) { return; }
+			roomRevision++;
+			HB.rooms = result.rooms;
+			refreshRoomSelects();
+			closeRoom();
+			if (board === HB.eqId) { ok(action === 'saveRoom' ? '{{Pièce enregistrée}}' : '{{Pièce supprimée}}'); }
+		}).catch(koAlive).then(function () {
+			roomBusy = false;
+			if (alive && HB.eqId) { renderRooms(); }
+		});
+	}
+	listen(roomEl('add-room'), 'click', function () { editRoom(null); });
+	listen(roomEl('cancel-room'), 'click', closeRoom);
+	listen(roomEl('save-room'), 'click', function () {
+		if (roomBusy || roomId === null) { return; }
+		var name = roomEl('room-name').value.trim();
+		if (!name) { ko('{{Le nom de la pièce est obligatoire}}'); return; }
+		writeRoom('saveRoom', { id: roomId, name: name, icon: roomEl('room-icon').value,
+			pos: roomEl('room-pos').value, isVisible: roomEl('room-vis').checked ? 1 : 0 });
+	});
+	listen(roomEl('rooms'), 'click', function (e) {
+		var btn = e.target.closest('button');
+		if (!btn || roomBusy || roomId !== null) { return; }
+		var id = Number(btn.getAttribute('data-edit') || btn.getAttribute('data-delete'));
+		var r = HB.rooms.find(function (item) { return Number(item.id) === id; });
+		if (!r) { return; }
+		if (btn.hasAttribute('data-edit')) { editRoom(r); }
+		else if (confirm('{{Supprimer cette pièce de tous les tableaux ?}} ' + r.name)) { writeRoom('deleteRoom', { id: id }); }
+	});
+
 	function refreshRoomSelects() {
+		Array.prototype.forEach.call(document.querySelectorAll('#hb-tiles .hb-t-room'), function (sel) {
+			sel.innerHTML = roomOptions(sel.value);
+		});
 		['hb-tile-room', 'hb-scene-room'].forEach(function (sid) {
 			var sel = document.getElementById(sid);
 			if (!sel) { return; }
@@ -829,7 +910,7 @@
 
 	function loadTiles() {
 		if (!alive) { return Promise.resolve(); }
-		var seq = ++loadSeq, edit = inputGen, saved = savedGen;
+		var seq = ++loadSeq, edit = inputGen, saved = savedGen, roomsAtStart = roomRevision;
 		return call('adminData').then(function (d) {
 			/* Réponse d'un tableau précédent (changement rapide) : ignorée. */
 			if (!alive || seq !== loadSeq) { return; }
@@ -844,8 +925,11 @@
 			if (startBox) {
 				startBox.style.display = HB.eqId && Array.isArray(d.tiles) && !d.tiles.length ? '' : 'none';
 			}
-			var hadRooms = HB.rooms.length;
-			HB.rooms = (d.rooms || []).map(function (r) { return { id: r.id, name: r.name }; });
+			if (roomsAtStart === roomRevision) {
+				HB.rooms = d.rooms || [];
+				refreshRoomSelects();
+				renderRooms();
+			}
 			if (d.board) { paintBoardUrl(d.board); }
 			/* Le lien d'ouverture n'apparaît qu'après un import créateur
 			   confirmé par la relecture du même tableau, désormais non vide. */
@@ -856,9 +940,6 @@
 				if (ready) { openStart.setAttribute('href', CFG.pwaBase + '?b=' + HB.eqId); }
 				openStart.style.display = ready ? '' : 'none';
 			}
-			/* Un import peut créer des pièces : les listes déroulantes doivent
-			   les voir. */
-			if (hadRooms !== HB.rooms.length) { refreshRoomSelects(); }
 			/* Une saisie a eu lieu depuis le début du chargement : le modèle
 			   (référence) suit la réponse, mais pas le rendu, sinon les
 			   champs en cours d'édition seraient écrasés. */
@@ -904,6 +985,7 @@
 		var startOpen = document.getElementById('hb-start-open');
 		if (startOpen) { startOpen.style.display = 'none'; }
 		HB.eqId = Number(id) || 0;
+		resetRooms();
 		var startBox = document.getElementById('hb-start');
 		if (startBox) { startBox.style.display = 'none'; }
 		/* Contexte neuf : ni sélection de commande, ni scan du tableau précédent. */
@@ -977,6 +1059,7 @@
 		}
 	}
 
+	resetRooms();
 	/* Après une sauvegarde, le core recharge la page avec ?id= : eqId vient du
 	   serveur, il suffit de charger les tuiles. */
 	if (HB.eqId) {

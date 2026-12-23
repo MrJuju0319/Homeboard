@@ -214,7 +214,9 @@ chemins, et le bouton l'explique au lieu de ne rien faire.
 
 Le plugin n'a plus de configuration propre pour les tableaux : la page
 `Configuration` du plugin ne garde que ce qui est commun (nom de la maison,
-horloge, rythme de rafraîchissement) et les pièces.
+horloge, rythme de rafraîchissement). Pour créer, modifier ou supprimer une pièce,
+ouvrir un tableau enregistré puis l’onglet **Pièces**. Les modifications sont
+communes à tous les tableaux. Seules les pièces vides peuvent être supprimées.
 
 > **Migration depuis une version antérieure à 0.6.** Les tableaux qui vivaient
 > dans la table `homeboard_board` sont convertis en équipements par les hooks

@@ -4,8 +4,7 @@
 /* Homeboard — configuration du plugin.
  *
  * Ne reste ici que ce qui est commun à tous les tableaux : l'identité de la
- * maison, le rythme de rafraîchissement et les pièces (objets partagés par
- * tous les tableaux). Les tableaux eux-mêmes sont des ÉQUIPEMENTS Jeedom :
+ * maison et le rythme de rafraîchissement. Les tableaux sont des équipements :
  * leur nom, leur objet, leur état, leur voile et leurs tuiles se règlent sur
  * la page du plugin (Gestion → Mes tableaux de bord).
  */
@@ -17,7 +16,6 @@ if (!isConnect('admin')) {
 $homeName = config::byKey('homeName', 'homeboard', 'Maison');
 $showClock = (int) config::byKey('showClock', 'homeboard', 1);
 $refresh = (int) config::byKey('refresh', 'homeboard', 3);
-$icons = homeboard::iconList();
 $boardCount = count(homeboard::boards());
 $dashUrl = 'index.php?v=d&p=homeboard&m=homeboard';
 ?>
@@ -81,43 +79,9 @@ $dashUrl = 'index.php?v=d&p=homeboard&m=homeboard';
 			</div>
 		</fieldset>
 
-		<fieldset>
-			<legend><i class="fas fa-door-open"></i> {{Pièces}}</legend>
-			<p class="help-block">
-				{{Les pièces deviennent les onglets du tableau de bord. L'ordre est donné par la colonne « Ordre » (croissant).}}
-			</p>
-			<table class="table table-condensed table-bordered" id="hb-rooms">
-				<thead>
-					<tr>
-						<th style="width:50px">#</th>
-						<th>{{Nom}}</th>
-						<th style="width:150px">{{Icône}}</th>
-						<th style="width:90px">{{Ordre}}</th>
-						<th style="width:90px" class="text-center">{{Visible}}</th>
-						<th style="width:50px" class="text-center">{{Action}}</th>
-					</tr>
-				</thead>
-				<tbody></tbody>
-			</table>
-			<div class="row">
-				<div class="col-sm-12">
-					<button type="button" class="btn btn-default" id="hb-add-room">
-						<i class="fas fa-plus-circle"></i> {{Ajouter une pièce}}
-					</button>
-					<button type="button" class="btn btn-success pull-right" id="hb-save-rooms">
-						<i class="fas fa-check-circle"></i> {{Enregistrer les pièces}}
-					</button>
-				</div>
-			</div>
-		</fieldset>
-
 	</form>
 </div>
 
 <?php
-/* Configuration initiale de la page de réglages (bloc JSON, jamais du code). */
-echo '<script type="application/json" id="hb-config-cfg">'
-	. json_encode(array('icons' => array_values($icons)), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)
-	. '</script>' . "\n";
 include_file('desktop', 'homeboard.config', 'js', 'homeboard');
 ?>

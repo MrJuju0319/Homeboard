@@ -16,7 +16,7 @@ test('scan ignoré dès changement de tableau, même avant le retour adminData',
         call:()=>new Promise(resolve=>pending.push(resolve)), ko:assert.fail,
         listen:(t,type,fn)=>{ if(t) t.addEventListener(type,fn); },
         renderScan:()=>rendered.push(ctx.SCAN[0].cmd_id), renderTiles:()=>{},
-        initWallWidgets:()=>{}, loadTiles:()=>{}};
+        resetRooms:()=>{}, initWallWidgets:()=>{}, loadTiles:()=>{}};
     vm.runInNewContext(section('var scanBtn =', 'var filterRoom =') +
         section('function applyEqId(', '\n\t}') + '\n}', ctx);
     btn.tap(); ctx.applyEqId(2);

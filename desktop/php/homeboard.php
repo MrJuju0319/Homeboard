@@ -176,6 +176,11 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 				</a>
 			</li>
 			<li role="presentation">
+				<a href="#hb-rooms-tab" aria-controls="hb-rooms-tab" role="tab" data-toggle="tab">
+					<i class="fas fa-door-open"></i> {{Pièces}}
+				</a>
+			</li>
+			<li role="presentation">
 				<a href="#hb-tuiles-tab" aria-controls="profile" role="tab" data-toggle="tab">
 					<i class="fas fa-th"></i> {{Tuiles}}
 				</a>
@@ -331,6 +336,29 @@ $hbMigration = homeboard::legacyMigrationDiagnostic();
 						</div>
 					</fieldset>
 				</form>
+			</div>
+
+			<div role="tabpanel" class="tab-pane" id="hb-rooms-tab">
+				<fieldset style="min-width:0">
+					<legend>{{Pièces}}</legend>
+					<p class="help-block">{{Les pièces sont communes à tous les tableaux. Seules les pièces vides peuvent être supprimées.}}</p>
+					<p id="hb-rooms-locked">{{Enregistre le tableau pour gérer les pièces.}}</p>
+					<div id="hb-room-panel" style="display:none">
+						<button type="button" class="btn btn-default" id="hb-add-room" style="min-height:44px"><i class="fas fa-plus-circle"></i> {{Ajouter une pièce}}</button>
+						<fieldset id="hb-room-editor" style="display:none;min-width:0">
+							<legend id="hb-room-title"></legend>
+							<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end">
+								<label style="flex:2 1 190px;min-width:0">{{Nom}}<input class="form-control" id="hb-room-name" maxlength="191" style="min-height:44px"></label>
+								<label>{{Icône}}<select class="form-control" id="hb-room-icon" style="min-height:44px"></select></label>
+								<label>{{Ordre}}<input class="form-control" type="number" id="hb-room-pos" style="width:90px;min-height:44px"></label>
+								<label style="line-height:44px"><input type="checkbox" id="hb-room-vis"> {{Visible}}</label>
+							</div>
+							<button type="button" class="btn btn-success" id="hb-save-room" style="min-height:44px">{{Enregistrer la pièce}}</button>
+							<button type="button" class="btn btn-default" id="hb-cancel-room" style="min-height:44px">{{Annuler}}</button>
+						</fieldset>
+						<div id="hb-rooms" style="margin-top:12px"></div>
+					</div>
+				</fieldset>
 			</div>
 
 			<div role="tabpanel" class="tab-pane" id="hb-tuiles-tab">
